@@ -21,9 +21,6 @@ const RewardAdScreen = lazy(() =>
 const GameVaultScreen = lazy(() =>
   import('./components/GameVaultScreen.tsx').then((m) => ({ default: m.GameVaultScreen }))
 );
-const ProfileLeaderboardScreen = lazy(() =>
-  import('./components/ProfileLeaderboardScreen.tsx').then((m) => ({ default: m.ProfileLeaderboardScreen }))
-);
 const PrivacyPolicyScreen = lazy(() =>
   import('./components/PrivacyPolicyScreen.tsx').then((m) => ({ default: m.PrivacyPolicyScreen }))
 );
