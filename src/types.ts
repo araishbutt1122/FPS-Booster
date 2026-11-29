@@ -5,6 +5,8 @@ export type ScreenType =
   | 'dashboard' 
   | 'settings' 
   | 'reward_ad'
+  | 'game_vault'
+  | 'profile'
   | 'admin'
   | 'privacy_policy';
 
@@ -209,6 +211,7 @@ export interface FirewallState {
   hasPreviousSnapshot: boolean;
   previousSnapshotBlockedIds: string[] | null;
   previousSnapshotEnabled: boolean | null;
+  prestagedReady?: boolean;
 }
 
 export interface SuperBoostProgressState {
@@ -452,6 +455,112 @@ export interface ThermalMonitorState {
   lastUpdatedAt: number;
 }
 
+export type BoosterRankTier =
+  | 'Rookie'
+  | 'Bronze'
+  | 'Silver'
+  | 'Gold'
+  | 'Platinum'
+  | 'Diamond'
+  | 'Heroic'
+  | 'Grandmaster'
+  | 'Apex Legend';
+
+export interface UserProfileState {
+  userId: string;
+  displayName: string;
+  photoUrl: string;
+  level: number;
+  xp: number;
+  rank: BoosterRankTier;
+  coins: number;
+  totalBoosts: number;
+  totalBoostMinutes: number;
+  totalBoostSeconds?: number;
+  favoriteGame: string;
+  authProvider: 'guest' | 'google';
+  updatedAt: number;
+}
+
+export interface LeaderboardEntry {
+  userId: string;
+  displayName: string;
+  photoUrl: string;
+  level: number;
+  xp: number;
+  rank: BoosterRankTier;
+  coins: number;
+  totalBoosts: number;
+  totalBoostMinutes: number;
+  favoriteGame: string;
+  updatedAt: number;
+}
+
+export interface SensitivityPreset {
+  gamePackage: string;
+  gameName: string;
+  genre: string;
+  dpiBase: number;
+  general: number;
+  redDot: number;
+  scope2x: number;
+  scope4x: number;
+  sniperScope: number;
+  freeLook: number;
+  gyroscope: number;
+  touchResponseHz: number;
+  tip: string;
+}
+
+export interface ScheduleBoostConfig {
+  enabled: boolean;
+  startHour: number;
+  endHour: number;
+  profile: OptimizationProfileMode;
+  lastTriggeredWindow?: string;
+}
+
+export interface AiGameAnalysis {
+  detectedGenre: string;
+  demandTier: 'ULTRA_3D' | 'COMPETITIVE_HZ' | 'BALANCED';
+  recommendedFps: FPSMode;
+  recommendedProfile: OptimizationProfileMode;
+  cpuPriority: string;
+  gpuMode: string;
+  reason: string;
+}
+
+export interface CloudSavedSettingsPayload {
+  userId: string;
+  activeFps: FPSMode;
+  activeProfile: OptimizationProfileMode;
+  resolutionScale: '720p' | '1080p' | 'native';
+  graphicsOptimized: boolean;
+  performanceMode: boolean;
+  reduceLag: boolean;
+  improveRendering: boolean;
+  antiAliasing: boolean;
+  autoBoostOnGameLaunch: boolean;
+  deepRamClean: boolean;
+  networkOptimizer: boolean;
+  batterySaverMode: boolean;
+  zeroLagMode: boolean;
+  cpuTurboMode: boolean;
+  gpuBoostMode: boolean;
+  voiceChatClearMode: boolean;
+  pingStabilizerMode: boolean;
+  packetLossFixMode: boolean;
+  floatingWidgetEnabled: boolean;
+  scheduleBoostEnabled: boolean;
+  scheduleStartHour: number;
+  scheduleEndHour: number;
+  selectedRegionId: string;
+  blockedPackages: string[];
+  favoritePackages: string[];
+  perGameOverrides: Record<string, { targetFps: FPSMode; profileMode: OptimizationProfileMode }>;
+  updatedAt: number;
+}
+
 export interface BoosterState {
   isGamingModeOn: boolean;
   isVpnActive: boolean;
@@ -489,6 +598,15 @@ export interface BoosterState {
   appLock: boolean;
   soundAndHaptics: boolean;
   batterySaverMode?: boolean;
+  zeroLagMode?: boolean;
+  cpuTurboMode?: boolean;
+  gpuBoostMode?: boolean;
+  voiceChatClearMode?: boolean;
+  pingStabilizerMode?: boolean;
+  packetLossFixMode?: boolean;
+  floatingWidgetEnabled?: boolean;
+  lastRamFreedMb?: number;
+  scheduleBoost?: ScheduleBoostConfig;
   selectedBoostMinutes?: number;
   totalAdsWatched?: number;
   language: Language;

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import {
   Zap,
   ShieldCheck,
@@ -20,19 +20,6 @@ import { haptics } from '../utils/haptics.ts';
 import { resolveNumericFps } from '../utils/gamingEngine.ts';
 import { BoostDetailsModal, PermissionFlowModal } from './BoostDetailsModal.tsx';
 
-const SUPER_BOOST_STAGES = [
-  'Permissions Check',
-  'Game Detection',
-  'RAM Staging',
-  'VPN Engine',
-  'Filter Profile',
-  'Game Whitelist',
-  'Gaming Engine',
-  'FPS Monitor',
-  'Net Stability',
-  'Thermal Guard',
-];
-
 export const OneTapBoostButton: React.FC = () => {
   const {
     state,
@@ -42,20 +29,38 @@ export const OneTapBoostButton: React.FC = () => {
     masterBoostActive,
     superBoost,
     selectedSuperBoostGamePkg,
-    setSelectedSuperBoostGamePkg,
     handleToggleBoost,
     setIsBoostDetailsOpen,
+    getGamePingMs,
+    getGameProfile,
   } = useBooster();
 
+  const installedGames = gamesList.filter(
+    (g) => Boolean(g.isInstalled) && Boolean(g.iconDataUrl)
+  );
   const selectedGame =
-    gamesList.find((g) => g.packageName === selectedSuperBoostGamePkg) || gamesList[0];
+    installedGames.find((g) => g.packageName === selectedSuperBoostGamePkg) ||
+    installedGames[0] || {
+      id: 'all_games_protection',
+      name: 'All Games Protection',
+      packageName: '',
+      genre: 'All Games',
+      iconColor: '#06b6d4',
+    };
 
   const isActivating = superBoost.status === 'activating';
   const isStopping = superBoost.status === 'stopping';
   const isActive = masterBoostActive;
 
   const blockedCount = appsList.filter((a) => a.isBlocked).length;
-  const resolvedFps = resolveNumericFps(state.activeFps, state.maxHardwareHz);
+  const gameProf = getGameProfile(selectedGame);
+  const resolvedFps = Math.min(
+    resolveNumericFps(isActive ? state.activeFps : gameProf.targetFps, state.maxHardwareHz),
+    state.maxHardwareHz || 120
+  );
+  const gameLivePingMs = selectedGame.packageName
+    ? getGamePingMs(selectedGame.packageName)
+    : state.pingMs || 0;
 
   const formatDuration = (sec: number) => {
     const mins = Math.floor(sec / 60);
@@ -68,24 +73,20 @@ export const OneTapBoostButton: React.FC = () => {
     handleToggleBoost(selectedGame);
   };
 
-  const progressPct = isActivating
-    ? Math.min(100, Math.max(8, Math.round((superBoost.currentStepIndex / 10) * 100)))
-    : isActive
-    ? 100
-    : 0;
+  const progressPct = isActive ? 100 : isActivating ? 90 : 0;
 
-  const vpnLayer = firewallState.vpnLayer || 1;
-  const fwLayer = firewallState.firewallLayer || 1;
+  const vpnLayer = Math.min(10, Math.max(1, firewallState.vpnLayer || 1));
+  const fwLayer = Math.min(10, Math.max(1, firewallState.firewallLayer || 1));
 
   const vpnDetailLabel = firewallState.isNativeAndroid
     ? firewallState.hasVpnPermission
       ? firewallState.enabled
-        ? `VpnService (${firewallState.connectionState}) · L#${vpnLayer}/1000`
-        : `VpnService Ready · 1000 Layers`
+        ? `Smart Mode · Layer #${vpnLayer}/10 (${firewallState.connectionState})`
+        : 'Smart Mode · Layer #1/10 Ready'
       : 'VPN Permission Required'
     : isActive
-    ? `Local Filter Engine · L#${vpnLayer}/1000`
-    : 'Local Filter Rules Ready · 1000 Layers';
+    ? `Smart Mode · Layer #${vpnLayer}/10 Active`
+    : 'Smart Mode · Layer #1/10 Ready';
 
   const remainingSec = Math.max(0, state.boostTimeRemainingSec || 0);
   const timerDisplay =
@@ -98,41 +99,35 @@ export const OneTapBoostButton: React.FC = () => {
       aria-label="Master Boost On Off Control"
       className="w-full rounded-3xl bg-gradient-to-b from-[#071636]/95 via-[#050f26]/95 to-[#03091a] border border-cyan-500/45 p-4 shadow-[0_0_32px_rgba(0,191,255,0.2)] space-y-3.5"
     >
-      {/* TOP: Target Game Selector + Integrated Boost Details Card */}
+      {/* TOP: Static Target Game Header + Integrated Boost Details Card (Zero Dropdown) */}
       <div className="space-y-2.5">
         <div className="flex items-center justify-between gap-2 bg-[#040b1d] border border-cyan-900/70 rounded-2xl px-3 py-2">
-          <div className="flex items-center space-x-2 min-w-0">
-            <Gamepad2 className="w-4 h-4 text-cyan-400 shrink-0" />
+          <div className="flex items-center space-x-2.5 min-w-0">
+            {selectedGame.iconDataUrl ? (
+              <img
+                src={selectedGame.iconDataUrl}
+                alt={selectedGame.name}
+                className="w-7 h-7 rounded-lg object-cover border border-cyan-500/40 shrink-0 bg-slate-900"
+              />
+            ) : (
+              <Gamepad2 className="w-4 h-4 text-cyan-400 shrink-0" />
+            )}
             <div className="min-w-0">
               <span className="text-[9px] font-mono text-slate-400 uppercase block leading-none">
-                Target Game (Whitelisted)
+                Protected Target
               </span>
-              <select
-                value={selectedGame.packageName}
-                disabled={isActivating || isActive}
-                onChange={(e) => {
-                  haptics.selection();
-                  sound.playClick();
-                  setSelectedSuperBoostGamePkg(e.target.value);
-                }}
-                aria-label="Select Target Game for Super Boost"
-                className="bg-transparent text-xs font-orbitron font-bold text-white focus:outline-none cursor-pointer disabled:opacity-80 mt-0.5 max-w-[190px] truncate"
-              >
-                {gamesList.map((g) => (
-                  <option key={g.id} value={g.packageName} className="bg-[#050A1A] text-white">
-                    {g.name} ({g.genre}){g.isInstalled ? ' (Installed)' : ''}
-                  </option>
-                ))}
-              </select>
+              <span className="text-xs font-orbitron font-bold text-white block truncate mt-0.5">
+                {selectedGame.name}
+              </span>
             </div>
           </div>
 
           <span className="text-[10px] font-mono font-bold text-emerald-300 tabular-nums shrink-0">
-            {blockedCount}/{appsList.length} Rules
+            {gameLivePingMs > 0 ? `${gameLivePingMs}ms` : `${blockedCount}/${appsList.length}`}
           </span>
         </div>
 
-        {/* TOP: Boost Details Summary (VPN Layer, Firewall Layer, Blocking Rules, Profile & Timer) */}
+        {/* TOP: Boost Details Summary (VPN Smart Mode Layer 1/10, Firewall, Game Direct DNS & Timer) */}
         <div className="bg-[#040c1f]/95 border border-cyan-900/70 rounded-2xl p-2.5 space-y-1.5 text-[10px] font-mono">
           <div className="flex items-center justify-between pb-1 border-b border-cyan-950">
             <span className="font-orbitron font-bold text-cyan-300 uppercase tracking-wider">
@@ -151,13 +146,13 @@ export const OneTapBoostButton: React.FC = () => {
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-slate-400">Game Profile:</span>
-            <span className="text-cyan-200 font-bold truncate">
-              {state.activeProfile.replace('_', ' ')} ({resolvedFps} FPS)
+            <span className="text-cyan-200 font-bold truncate tabular-nums">
+              {selectedGame.name} · {resolvedFps} FPS {gameLivePingMs > 0 ? `(${gameLivePingMs}ms)` : ''}
             </span>
           </div>
 
           <div className="flex items-center justify-between gap-2">
-            <span className="text-slate-400">Local VPN (1000 Layers):</span>
+            <span className="text-slate-400">VPN (Smart Mode):</span>
             <span
               className={`font-bold truncate ${
                 firewallState.isNativeAndroid
@@ -174,11 +169,11 @@ export const OneTapBoostButton: React.FC = () => {
           </div>
 
           <div className="flex items-center justify-between gap-2">
-            <span className="text-slate-400">Firewall Protection:</span>
+            <span className="text-slate-400">Firewall &amp; DNS:</span>
             <span className="text-slate-200 font-bold tabular-nums truncate">
               {isActive
-                ? `FW L#${fwLayer}/1000 · ${blockedCount} Apps · DNS ${firewallState.dnsFilterEnabled ? 'ON' : 'OFF'}`
-                : `${blockedCount} Rules Staged · 2s Watchdog`}
+                ? `Layer #${fwLayer}/10 · ${blockedCount} Apps · DNS: ${firewallState.dnsFilterEnabled ? 'Auto (Game Direct)' : 'OFF'}`
+                : `${blockedCount} Apps Staged · DNS: Auto (Game Direct)`}
             </span>
           </div>
 
@@ -200,6 +195,31 @@ export const OneTapBoostButton: React.FC = () => {
               <span className="font-bold">ON (Throttled + Dimmed)</span>
             </div>
           )}
+
+          {/* Booster Pro Active Engines Strip */}
+          <div className="flex flex-wrap gap-1 pt-1">
+            <span className="px-1.5 py-0.5 rounded bg-cyan-950/90 border border-cyan-700/50 text-[9px] text-cyan-200">
+              AI Detect
+            </span>
+            {state.zeroLagMode !== false && (
+              <span className="px-1.5 py-0.5 rounded bg-emerald-950/90 border border-emerald-700/50 text-[9px] text-emerald-200">
+                Zero Lag
+              </span>
+            )}
+            {(state.cpuTurboMode !== false || state.gpuBoostMode !== false) && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-700/50 text-[9px] text-amber-200">
+                CPU/GPU Turbo
+              </span>
+            )}
+            {state.voiceChatClearMode && (
+              <span className="px-1.5 py-0.5 rounded bg-purple-950/90 border border-purple-700/50 text-[9px] text-purple-200">
+                Voice Clear
+              </span>
+            )}
+            <span className="px-1.5 py-0.5 rounded bg-cyan-950/90 border border-cyan-700/50 text-[9px] text-cyan-200">
+              Direct DNS
+            </span>
+          </div>
 
           {isActive && (
             <button
@@ -285,12 +305,12 @@ export const OneTapBoostButton: React.FC = () => {
           >
             {isActivating ? (
               <>
-                <Zap className="w-8 h-8 text-cyan-300 animate-bounce mb-1 fill-cyan-300/30" />
+                <Zap className="w-8 h-8 text-cyan-300 animate-pulse mb-1 fill-cyan-300/30" />
                 <span className="font-orbitron font-black text-xs text-white tracking-wider uppercase leading-tight">
-                  BOOSTING {progressPct}%
+                  ENGAGING...
                 </span>
-                <span className="text-[10px] font-mono text-cyan-300 mt-0.5 tabular-nums">
-                  STEP {superBoost.currentStepIndex}/10
+                <span className="text-[10px] font-mono text-cyan-300 mt-0.5">
+                  Layer #1 Ready
                 </span>
               </>
             ) : isActive ? (
@@ -340,8 +360,8 @@ export const OneTapBoostButton: React.FC = () => {
                 {isActivating || isStopping
                   ? superBoost.currentStepLabel
                   : isActive
-                  ? `${selectedGame.name} Protected · 2s Guard ON`
-                  : 'Tap BOOST ON to start Profile, 1000-Layer VPN & Timer'}
+                  ? `${selectedGame.name} Protected · Smart Mode L#${vpnLayer}/10`
+                  : 'Tap BOOST ON for Smart Mode VPN, Game Direct DNS & Timer'}
               </span>
             </div>
             <span className="text-[10px] text-cyan-300 font-bold tabular-nums shrink-0 flex items-center space-x-1">
@@ -349,31 +369,6 @@ export const OneTapBoostButton: React.FC = () => {
               <span>{timerDisplay}</span>
             </span>
           </div>
-
-          {/* 10-Stage Neon Pipeline Bar when Activating */}
-          {isActivating && (
-            <div className="grid grid-cols-5 gap-1 text-[8px] font-mono text-center">
-              {SUPER_BOOST_STAGES.map((label, idx) => {
-                const stepNum = idx + 1;
-                const done = superBoost.completedSteps.includes(stepNum);
-                const current = superBoost.currentStepIndex === stepNum;
-                return (
-                  <div
-                    key={label}
-                    className={`py-1 px-1 rounded-lg border truncate transition-colors ${
-                      done
-                        ? 'bg-emerald-950/70 border-emerald-500/60 text-emerald-300 font-bold'
-                        : current
-                        ? 'bg-cyan-950/80 border-cyan-400 text-cyan-200 animate-pulse'
-                        : 'bg-[#030916] border-slate-800 text-slate-500'
-                    }`}
-                  >
-                    {stepNum}.{label.split(' ')[0]}
-                  </div>
-                );
-              })}
-            </div>
-          )}
 
           {/* Compact Active Protection Summary */}
           {isActive && (
@@ -389,7 +384,7 @@ export const OneTapBoostButton: React.FC = () => {
               <div className="bg-[#040c1f] border border-cyan-900/50 rounded-lg py-1.5 px-1">
                 <Wifi className="w-3 h-3 text-cyan-400 mx-auto mb-0.5" />
                 <span className="text-slate-300 block tabular-nums">
-                  {state.isOnline === false ? 'Offline' : `${state.pingMs}ms`}
+                  {state.isOnline === false ? 'Offline' : `${gameLivePingMs > 0 ? gameLivePingMs : state.pingMs}ms`}
                 </span>
               </div>
               <div className="bg-[#040c1f] border border-amber-900/50 rounded-lg py-1.5 px-1">

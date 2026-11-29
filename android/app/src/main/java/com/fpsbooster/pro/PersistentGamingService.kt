@@ -50,8 +50,8 @@ class PersistentGamingService : Service() {
         const val EXTRA_HEARTBEAT_COUNT = "heartbeat_count"
         const val EXTRA_WAKE_LOCK_ACTIVE = "wake_lock_active"
 
-        private const val CHANNEL_ID = "fps_booster_persistent_gaming_channel"
-        private const val NOTIFICATION_ID = 4125
+        private const val CHANNEL_ID = "fps_booster_silent_channel"
+        private const val NOTIFICATION_ID = 4120
         private const val PREFS_NAME = "fps_booster_persistent_session"
         private const val KEY_ACTIVE = "session_active"
         private const val KEY_BLOCKED = "session_blocked"
@@ -89,6 +89,7 @@ class PersistentGamingService : Service() {
     private var workerHandler: Handler? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var foregroundPromoted = false
+    private var lastNotifiedLayer: Int = -1
 
     private var activeProtectedGame: String = ""
     private var dnsFilterEnabled: Boolean = true
@@ -178,11 +179,13 @@ class PersistentGamingService : Service() {
                 }
                 forwardRulesToFpsVpn(vpnAction)
                 scheduleHeartbeatLoop()
+                val curLayer = FpsVpnService.getVpnLayerIndex()
+                lastNotifiedLayer = curLayer
                 updateForegroundNotification(
                     if (blockAllNonSelected) {
-                        "VPN Layer #${FpsVpnService.getVpnLayerIndex()} · All BG filtered"
+                        "Smart Mode Layer #$curLayer/10 · All BG filtered"
                     } else {
-                        "VPN Layer #${FpsVpnService.getVpnLayerIndex()} · ${activeBlockedPackages.size} BG filtered"
+                        "Smart Mode Layer #$curLayer/10 · ${activeBlockedPackages.size} BG filtered"
                     }
                 )
             }
@@ -225,14 +228,11 @@ class PersistentGamingService : Service() {
             }
         }
 
-        // 3. Refresh persistent foreground notification every 10s (every 5 ticks)
-        if (seq == 1L || seq % 5L == 0L) {
-            val uptimeSec = maxOf(0L, (now - startedAtMs.get()) / 1000L)
-            val mins = uptimeSec / 60L
-            val secs = uptimeSec % 60L
-            val uptimeLabel = String.format("%02d:%02d", mins, secs)
-            val layerInfo = "VPN L#${FpsVpnService.getVpnLayerIndex()} · FW L#${FpsVpnService.getFirewallLayerIndex()}"
-            updateForegroundNotification("Uptime $uptimeLabel · $layerInfo · 2s Guard")
+        // 3. Only refresh silent notification if sequential layer escalated (zero 10s notification spam)
+        val curLayer = FpsVpnService.getVpnLayerIndex()
+        if (curLayer != lastNotifiedLayer) {
+            lastNotifiedLayer = curLayer
+            updateForegroundNotification("Smart Mode Layer #$curLayer/10 · Guard Active")
         }
 
         // 4. Broadcast heartbeat event to Capacitor plugin -> React state every 2s
@@ -342,15 +342,19 @@ class PersistentGamingService : Service() {
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            val existing = nm.getNotificationChannel(CHANNEL_ID)
+            if (existing == null || existing.importance != NotificationManager.IMPORTANCE_MIN) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
-                    "Persistent Gaming Super Boost",
-                    NotificationManager.IMPORTANCE_LOW
+                    "Background Boost Guard (Silent)",
+                    NotificationManager.IMPORTANCE_MIN
                 ).apply {
-                    description = "Keeps Super Boost, wake lock heartbeat, and per-app background blocking alive cleanly."
+                    description = "Keeps Super Boost and Smart Mode local VPN active silently in background."
                     setShowBadge(false)
                     setSound(null, null)
+                    enableVibration(false)
+                    enableLights(false)
+                    lockscreenVisibility = Notification.VISIBILITY_SECRET
                 }
                 nm.createNotificationChannel(channel)
             }
@@ -379,9 +383,9 @@ class PersistentGamingService : Service() {
         )
 
         val title = if (activeProtectedGame.isNotEmpty()) {
-            "BOOST ON · $activeProtectedGame"
+            "BOOST ON · Smart Mode Layer #${FpsVpnService.getVpnLayerIndex()}/10"
         } else {
-            "BOOST ON · Gaming Mode Active"
+            "BOOST ON · Smart Mode Active"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -390,9 +394,13 @@ class PersistentGamingService : Service() {
             .setContentText(statusText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
+            .setLocalOnly(true)
+            .setShowWhen(false)
+            .setBadgeIconType(NotificationCompat.BADGE_ICON_NONE)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(contentPending)
             .addAction(0, "Stop Boost", stopPending)
             .build()
@@ -490,6 +498,7 @@ class PersistentGamingService : Service() {
         blockAllNonSelected = false
         heartbeatCount.set(0L)
         lastHeartbeatAtMs.set(0L)
+        lastNotifiedLayer = -1
         stopForegroundSafely()
     }
 

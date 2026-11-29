@@ -172,6 +172,70 @@ service cloud.firestore {
         (!('durationSec' in data) || (data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400));
     }
 
+    function isValidLeaderboardEntry(data) {
+      return data.keys().hasAll(['userId', 'displayName', 'level', 'xp', 'rank', 'coins', 'totalBoosts', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'userId', 'displayName', 'photoUrl', 'level', 'xp', 'rank',
+          'coins', 'totalBoosts', 'totalBoostMinutes', 'favoriteGame', 'updatedAt'
+        ]) &&
+        data.userId is string && data.userId == request.auth.uid && data.userId.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48 &&
+        data.level is number && data.level >= 1 && data.level <= 999 &&
+        data.xp is number && data.xp >= 0 && data.xp <= 100000000 &&
+        data.rank is string && data.rank in [
+          'Rookie', 'Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond', 'Heroic', 'Grandmaster', 'Apex Legend'
+        ] &&
+        data.coins is number && data.coins >= 0 && data.coins <= 100000000 &&
+        data.totalBoosts is number && data.totalBoosts >= 0 && data.totalBoosts <= 1000000 &&
+        data.updatedAt is number &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 204800)) &&
+        (!('totalBoostMinutes' in data) || (data.totalBoostMinutes is number && data.totalBoostMinutes >= 0 && data.totalBoostMinutes <= 10000000)) &&
+        (!('favoriteGame' in data) || (data.favoriteGame is string && data.favoriteGame.size() <= 64));
+    }
+
+    function isValidCloudUserSettings(data) {
+      return data.keys().hasAll(['userId', 'activeFps', 'activeProfile', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'userId', 'activeFps', 'activeProfile', 'resolutionScale',
+          'graphicsOptimized', 'performanceMode', 'reduceLag', 'improveRendering', 'antiAliasing',
+          'autoBoostOnGameLaunch', 'deepRamClean', 'networkOptimizer', 'batterySaverMode',
+          'zeroLagMode', 'cpuTurboMode', 'gpuBoostMode', 'voiceChatClearMode',
+          'pingStabilizerMode', 'packetLossFixMode', 'floatingWidgetEnabled',
+          'scheduleBoostEnabled', 'scheduleStartHour', 'scheduleEndHour',
+          'selectedRegionId', 'blockedPackages', 'favoritePackages', 'perGameOverrides', 'updatedAt'
+        ]) &&
+        data.userId is string && data.userId == request.auth.uid && data.userId.size() <= 128 &&
+        data.activeFps is string && data.activeFps in ['30', '45', '60', '90', '120', 'higher'] &&
+        data.activeProfile is string && data.activeProfile in [
+          'SMART_BOOST', 'PERFORMANCE_MODE', 'EXTREME_MODE', 'BALANCED_MODE', 'BATTERY_SAVER'
+        ] &&
+        data.updatedAt is number &&
+        (!('resolutionScale' in data) || (data.resolutionScale is string && data.resolutionScale in ['720p', '1080p', 'native'])) &&
+        (!('graphicsOptimized' in data) || data.graphicsOptimized is bool) &&
+        (!('performanceMode' in data) || data.performanceMode is bool) &&
+        (!('reduceLag' in data) || data.reduceLag is bool) &&
+        (!('improveRendering' in data) || data.improveRendering is bool) &&
+        (!('antiAliasing' in data) || data.antiAliasing is bool) &&
+        (!('autoBoostOnGameLaunch' in data) || data.autoBoostOnGameLaunch is bool) &&
+        (!('deepRamClean' in data) || data.deepRamClean is bool) &&
+        (!('networkOptimizer' in data) || data.networkOptimizer is bool) &&
+        (!('batterySaverMode' in data) || data.batterySaverMode is bool) &&
+        (!('zeroLagMode' in data) || data.zeroLagMode is bool) &&
+        (!('cpuTurboMode' in data) || data.cpuTurboMode is bool) &&
+        (!('gpuBoostMode' in data) || data.gpuBoostMode is bool) &&
+        (!('voiceChatClearMode' in data) || data.voiceChatClearMode is bool) &&
+        (!('pingStabilizerMode' in data) || data.pingStabilizerMode is bool) &&
+        (!('packetLossFixMode' in data) || data.packetLossFixMode is bool) &&
+        (!('floatingWidgetEnabled' in data) || data.floatingWidgetEnabled is bool) &&
+        (!('scheduleBoostEnabled' in data) || data.scheduleBoostEnabled is bool) &&
+        (!('scheduleStartHour' in data) || (data.scheduleStartHour is number && data.scheduleStartHour >= 0 && data.scheduleStartHour <= 23)) &&
+        (!('scheduleEndHour' in data) || (data.scheduleEndHour is number && data.scheduleEndHour >= 0 && data.scheduleEndHour <= 23)) &&
+        (!('selectedRegionId' in data) || (data.selectedRegionId is string && data.selectedRegionId.size() <= 48)) &&
+        (!('blockedPackages' in data) || (data.blockedPackages is list && data.blockedPackages.size() <= 150 && (data.blockedPackages.size() == 0 || data.blockedPackages[0] is string))) &&
+        (!('favoritePackages' in data) || (data.favoritePackages is list && data.favoritePackages.size() <= 50 && (data.favoritePackages.size() == 0 || data.favoritePackages[0] is string))) &&
+        (!('perGameOverrides' in data) || (data.perGameOverrides is map && data.perGameOverrides.size() <= 40));
+    }
+
     // 1. Users collection (PII / Pro status isolated to Owner or Admin)
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -269,7 +333,47 @@ service cloud.firestore {
       allow create: if isValidId(reportId) && isSignedIn() && isValidPerformanceReport(incoming());
     }
 
-    // 10. Health Connection Check doc (Signed-in server RTT probe)
+    // 10. Global Leaderboard (Public non-PII gamer rank/coins/boosts; owner writes own record)
+    match /leaderboard/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.userId is string;
+      allow create: if isValidId(userId) && isOwner(userId) && isValidLeaderboardEntry(incoming());
+      allow update: if isValidId(userId) && isValidLeaderboardEntry(incoming()) && (
+        isAdmin() ||
+        (
+          isOwner(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'photoUrl', 'level', 'xp', 'rank',
+            'coins', 'totalBoosts', 'totalBoostMinutes', 'favoriteGame', 'updatedAt'
+          ])
+        )
+      );
+    }
+
+    // 11. Cloud Save Settings (Strict owner-only cloud backup & cross-device restore)
+    match /cloudSettings/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create: if isValidId(userId) && isOwner(userId) && isValidCloudUserSettings(incoming());
+      allow update: if isValidId(userId) && isValidCloudUserSettings(incoming()) && (
+        isAdmin() ||
+        (
+          isOwner(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'activeFps', 'activeProfile', 'resolutionScale',
+            'graphicsOptimized', 'performanceMode', 'reduceLag', 'improveRendering', 'antiAliasing',
+            'autoBoostOnGameLaunch', 'deepRamClean', 'networkOptimizer', 'batterySaverMode',
+            'zeroLagMode', 'cpuTurboMode', 'gpuBoostMode', 'voiceChatClearMode',
+            'pingStabilizerMode', 'packetLossFixMode', 'floatingWidgetEnabled',
+            'scheduleBoostEnabled', 'scheduleStartHour', 'scheduleEndHour',
+            'selectedRegionId', 'blockedPackages', 'favoritePackages', 'perGameOverrides', 'updatedAt'
+          ])
+        )
+      );
+    }
+
+    // 12. Health Connection Check doc (Signed-in server RTT probe)
     match /test/{docId} {
       allow get: if isValidId(docId) && isSignedIn();
       allow write: if false;

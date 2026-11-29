@@ -52,6 +52,8 @@ class FpsVpnService : VpnService() {
 
         const val ACTION_START = "com.fpsbooster.pro.FPS_VPN_START"
         const val ACTION_UPDATE_RULES = "com.fpsbooster.pro.FPS_VPN_UPDATE_RULES"
+        const val ACTION_PRESTAGE = "com.fpsbooster.pro.FPS_VPN_PRESTAGE"
+        const val ACTION_ESCALATE_LAYER = "com.fpsbooster.pro.FPS_VPN_ESCALATE_LAYER"
         const val ACTION_STOP = "com.fpsbooster.pro.FPS_VPN_STOP"
         const val ACTION_HEARTBEAT_CHECK = "com.fpsbooster.pro.FPS_VPN_HEARTBEAT_CHECK"
         const val ACTION_VPN_STATE_BROADCAST = "com.fpsbooster.pro.VPN_STATE_CHANGED"
@@ -61,10 +63,12 @@ class FpsVpnService : VpnService() {
         const val EXTRA_BLOCK_ALL_NON_SELECTED = "block_all_non_selected"
         const val EXTRA_PROTECTED_GAME = "protected_game"
         const val EXTRA_DNS_FILTER = "dns_filter"
+        const val EXTRA_ESCALATE_REASON = "escalate_reason"
+        const val EXTRA_REBUILD_TUN = "rebuild_tun"
         const val EXTRA_EVENT_MESSAGE = "event_message"
         const val EXTRA_EVENT_TYPE = "event_type"
 
-        private const val CHANNEL_ID = "fps_booster_vpn_tunnel_channel"
+        private const val CHANNEL_ID = "fps_booster_silent_channel"
         private const val NOTIFICATION_ID = 4120
         private const val SESSION_PREFS = "fps_booster_vpn_session"
         private const val KEY_SESSION_ACTIVE = "session_active"
@@ -74,8 +78,9 @@ class FpsVpnService : VpnService() {
         private const val KEY_SESSION_GAME = "session_game"
         private const val KEY_SESSION_DNS = "session_dns"
 
-        private const val MAX_RECONNECT_LAYERS = 1000
-        private const val MAX_FIREWALL_LAYERS = 1000
+        private const val DEFAULT_LAYER = 1
+        private const val MAX_RECONNECT_LAYERS = 10
+        private const val MAX_FIREWALL_LAYERS = 10
         private const val NETWORK_SWITCH_DEBOUNCE_MS = 1_500L
         private val WAKE_SIGNAL = byteArrayOf(1)
 
@@ -129,7 +134,7 @@ class FpsVpnService : VpnService() {
         private var lastFailureReason: String = ""
 
         @Volatile
-        private var layerStatusNote: String = "Dual-Stack Guard Layer #1/1000"
+        private var layerStatusNote: String = "Smart Mode · Layer #1/10"
 
         @Volatile
         private var activeProtectedGame: String = ""
@@ -140,6 +145,9 @@ class FpsVpnService : VpnService() {
         @Volatile
         private var blockAllNonSelected: Boolean = false
 
+        @Volatile
+        private var prestagedReady: Boolean = false
+
         private val activeBlockedPackages: MutableSet<String> =
             Collections.synchronizedSet(HashSet())
 
@@ -148,6 +156,49 @@ class FpsVpnService : VpnService() {
 
         @JvmStatic
         fun isVpnRunning(): Boolean = runningFlag.get()
+
+        @JvmStatic
+        fun isPrestagedReady(): Boolean = prestagedReady
+
+        @JvmStatic
+        fun savePrestagedConfig(
+            ctx: Context?,
+            blocked: Set<String>,
+            allowed: Set<String>,
+            blockAll: Boolean,
+            gamePkg: String,
+            dns: Boolean
+        ) {
+            if (ctx != null) {
+                val prefs = ctx.getSharedPreferences(SESSION_PREFS, Context.MODE_PRIVATE)
+                val existingActive = prefs.getBoolean(KEY_SESSION_ACTIVE, false)
+                prefs.edit()
+                    .putBoolean(KEY_SESSION_ACTIVE, existingActive)
+                    .putStringSet(KEY_SESSION_BLOCKED, HashSet(blocked))
+                    .putStringSet(KEY_SESSION_ALLOWED, HashSet(allowed))
+                    .putBoolean(KEY_SESSION_BLOCK_ALL, blockAll)
+                    .putString(KEY_SESSION_GAME, gamePkg)
+                    .putBoolean(KEY_SESSION_DNS, dns)
+                    .apply()
+            }
+            if (!runningFlag.get()) {
+                activeProtectedGame = gamePkg
+                dnsFilterActive = dns
+                blockAllNonSelected = blockAll
+                synchronized(activeBlockedPackages) {
+                    activeBlockedPackages.clear()
+                    activeBlockedPackages.addAll(blocked)
+                }
+                synchronized(activeAllowedPackages) {
+                    activeAllowedPackages.clear()
+                    activeAllowedPackages.addAll(allowed)
+                }
+                vpnLayerIndex.set(DEFAULT_LAYER)
+                firewallLayerIndex.set(DEFAULT_LAYER)
+                layerStatusNote = "Smart Mode · Layer #1/10 Pre-Loaded"
+            }
+            prestagedReady = true
+        }
 
         @JvmStatic
         fun getBlockedBytesTotal(): Long = blockedBytesTotal.get()
@@ -188,6 +239,35 @@ class FpsVpnService : VpnService() {
 
         @JvmStatic
         fun getLayerStatusNote(): String = layerStatusNote
+
+        @JvmStatic
+        @Synchronized
+        fun escalateSequentialLayer(ctx: Context?, reason: String, rebuildTunnel: Boolean): Int {
+            val curVpn = vpnLayerIndex.get()
+            val curFw = firewallLayerIndex.get()
+            if (curVpn >= MAX_RECONNECT_LAYERS && curFw >= MAX_FIREWALL_LAYERS) {
+                return curVpn
+            }
+            val nextVpn = minOf(MAX_RECONNECT_LAYERS, curVpn + 1)
+            val nextFw = minOf(MAX_FIREWALL_LAYERS, curFw + 1)
+            vpnLayerIndex.set(nextVpn)
+            firewallLayerIndex.set(nextFw)
+            val cleanReason = reason.ifBlank { "Load deficit remediation" }
+            layerStatusNote = "Sequential Layer #$nextVpn/$MAX_RECONNECT_LAYERS · $cleanReason"
+
+            if (ctx != null && runningFlag.get()) {
+                try {
+                    val escIntent = Intent(ctx, FpsVpnService::class.java).apply {
+                        action = ACTION_ESCALATE_LAYER
+                        putExtra(EXTRA_ESCALATE_REASON, cleanReason)
+                        putExtra(EXTRA_REBUILD_TUN, rebuildTunnel)
+                    }
+                    ctx.startService(escIntent)
+                } catch (_: Exception) {
+                }
+            }
+            return nextVpn
+        }
 
         @JvmStatic
         fun getConnectionState(): String = connectionState
@@ -258,6 +338,8 @@ class FpsVpnService : VpnService() {
 
     private var foregroundStarted: Boolean = false
     private var consecutiveRetries: Int = 0
+    @Volatile
+    private var lastPostedNotificationText: String = ""
 
     private val debouncedReconnectRunnable = Runnable {
         if (!isSessionPersistedActive()) return@Runnable
@@ -281,6 +363,31 @@ class FpsVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_PRESTAGE) {
+            val incomingBlocked = intent.getStringArrayListExtra(EXTRA_BLOCKED_PACKAGES)
+            val incomingAllowed = intent.getStringArrayListExtra(EXTRA_ALLOWED_PACKAGES)
+            val incomingBlockAll = intent.getBooleanExtra(EXTRA_BLOCK_ALL_NON_SELECTED, false)
+            val protectedGame = intent.getStringExtra(EXTRA_PROTECTED_GAME) ?: ""
+            val incomingDns = intent.getBooleanExtra(EXTRA_DNS_FILTER, true)
+
+            val sanitizedBlocked = HashSet<String>()
+            if (incomingBlocked != null) {
+                for (pkg in incomingBlocked) {
+                    if (!pkg.isNullOrEmpty() && pkg != packageName && pkg != protectedGame && !ESSENTIAL_EXCLUDED_PACKAGES.contains(pkg)) {
+                        sanitizedBlocked.add(pkg)
+                    }
+                }
+            }
+            val sanitizedAllowed = HashSet<String>()
+            if (incomingAllowed != null) {
+                for (pkg in incomingAllowed) {
+                    if (!pkg.isNullOrEmpty()) sanitizedAllowed.add(pkg)
+                }
+            }
+            savePrestagedConfig(this, sanitizedBlocked, sanitizedAllowed, incomingBlockAll, protectedGame, incomingDns)
+            return START_NOT_STICKY
+        }
+
         promoteToForeground("Initializing per-app VPN tunnel...")
 
         if (intent == null) {
@@ -305,6 +412,18 @@ class FpsVpnService : VpnService() {
 
             ACTION_HEARTBEAT_CHECK -> {
                 verifyTunnelHealthFromHeartbeat()
+                return START_STICKY
+            }
+
+            ACTION_ESCALATE_LAYER -> {
+                val escReason = intent.getStringExtra(EXTRA_ESCALATE_REASON) ?: "Load deficit remediation"
+                val rebuildTun = intent.getBooleanExtra(EXTRA_REBUILD_TUN, false)
+                val layer = vpnLayerIndex.get()
+                updateForegroundNotification("Smart Mode Layer #$layer/$MAX_RECONNECT_LAYERS · $escReason")
+                broadcastStateEvent("layer_escalated", "Sequential Layer #$layer/$MAX_RECONNECT_LAYERS ($escReason)")
+                if (rebuildTun && isSessionPersistedActive() && prepare(applicationContext) == null) {
+                    configureAndStartVpn(forceRebuild = true)
+                }
                 return START_STICKY
             }
         }
@@ -412,15 +531,19 @@ class FpsVpnService : VpnService() {
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            val existing = nm.getNotificationChannel(CHANNEL_ID)
+            if (existing == null || existing.importance != NotificationManager.IMPORTANCE_MIN) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
-                    "FPS Booster Per-App VPN Tunnel",
-                    NotificationManager.IMPORTANCE_LOW
+                    "Background Boost Guard (Silent)",
+                    NotificationManager.IMPORTANCE_MIN
                 ).apply {
-                    description = "Maintains local per-app background traffic filtering while excluding games and system services."
+                    description = "Keeps Boost and Smart Mode local VPN active silently in background."
                     setShowBadge(false)
                     setSound(null, null)
+                    enableVibration(false)
+                    enableLights(false)
+                    lockscreenVisibility = Notification.VISIBILITY_SECRET
                 }
                 nm.createNotificationChannel(channel)
             }
@@ -450,18 +573,23 @@ class FpsVpnService : VpnService() {
 
         val blockedCount = synchronized(activeBlockedPackages) { activeBlockedPackages.size }
         val title = if (activeProtectedGame.isNotEmpty()) {
-            "FPS VPN Tunnel Active · Game Excluded"
+            "BOOST ON · Smart Mode Layer #${vpnLayerIndex.get()}/$MAX_RECONNECT_LAYERS"
         } else {
-            "FPS VPN Per-App Filter"
+            "BOOST ON · Smart Mode Active"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
-            .setContentText("$statusText · $blockedCount BG apps filtered")
+            .setContentText("$statusText · $blockedCount BG filtered · Game Direct DNS")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
+            .setLocalOnly(true)
+            .setShowWhen(false)
+            .setBadgeIconType(NotificationCompat.BADGE_ICON_NONE)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(contentPending)
             .addAction(0, "Stop Boost", stopPending)
@@ -472,6 +600,7 @@ class FpsVpnService : VpnService() {
         try {
             ensureNotificationChannel()
             val notification = buildForegroundNotification(statusText)
+            lastPostedNotificationText = statusText
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 ServiceCompat.startForeground(
                     this,
@@ -493,6 +622,8 @@ class FpsVpnService : VpnService() {
             promoteToForeground(statusText)
             return
         }
+        if (statusText == lastPostedNotificationText) return
+        lastPostedNotificationText = statusText
         try {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.notify(NOTIFICATION_ID, buildForegroundNotification(statusText))
@@ -624,9 +755,7 @@ class FpsVpnService : VpnService() {
                 }
 
                 if (attachedCount == 0) {
-                    // Firewall Backup Layer escalation: automatically fall back to strict non-selected exclusion layer
-                    val nextFwLayer = (firewallLayerIndex.get() % MAX_FIREWALL_LAYERS) + 1
-                    firewallLayerIndex.set(nextFwLayer)
+                    // Stay on current sequential layer (Layer 1 by default); apply safe non-selected exclusion
                     val fallbackExcluded = HashSet<String>()
                     fallbackExcluded.add(packageName)
                     if (activeProtectedGame.isNotEmpty()) {
@@ -649,16 +778,16 @@ class FpsVpnService : VpnService() {
                             Log.w(TAG, "Skipping fallback exclusion for $pkg: ${e.message}")
                         }
                     }
-                    statusLabel = "Firewall Layer #$nextFwLayer/$MAX_FIREWALL_LAYERS ($fallbackExcludedCount excluded)"
+                    statusLabel = "Smart Mode Layer #${firewallLayerIndex.get()}/$MAX_FIREWALL_LAYERS ($fallbackExcludedCount excluded)"
                 } else {
-                    statusLabel = "Firewall Layer #${firewallLayerIndex.get()}/$MAX_FIREWALL_LAYERS ($attachedCount apps filtered)"
+                    statusLabel = "Smart Mode Layer #${firewallLayerIndex.get()}/$MAX_FIREWALL_LAYERS ($attachedCount apps filtered)"
                 }
             }
 
             val tun = builder.establish()
             if (tun == null) {
                 recordFailure("VpnService.Builder.establish() returned null", "RECONNECTING")
-                attemptControlledReconnect("TUN establish backup layer")
+                attemptControlledReconnect("TUN establish sequential backup")
                 return
             }
 
@@ -671,10 +800,10 @@ class FpsVpnService : VpnService() {
             connectionState = "CONNECTED"
             lastFailureReason = ""
             consecutiveRetries = 0
-            layerStatusNote = "VPN Layer #${vpnLayerIndex.get()}/$MAX_RECONNECT_LAYERS · FW Layer #${firewallLayerIndex.get()}/$MAX_FIREWALL_LAYERS"
+            layerStatusNote = "Smart Mode · Layer #${vpnLayerIndex.get()}/$MAX_RECONNECT_LAYERS"
 
             startPacketFilterLoop(tun)
-            updateForegroundNotification("VPN Layer #${vpnLayerIndex.get()} · $statusLabel ($activeTransport)")
+            updateForegroundNotification("Smart Mode Layer #${vpnLayerIndex.get()}/$MAX_RECONNECT_LAYERS ($activeTransport)")
             broadcastStateEvent("connected", "FpsVpnService active ($statusLabel)")
             Log.i(TAG, "FpsVpnService established ($statusLabel) on $activeTransport")
         } catch (e: Exception) {
@@ -860,9 +989,10 @@ class FpsVpnService : VpnService() {
         activeProtectedGame = ""
         sessionStartedAtMs.set(0L)
         consecutiveRetries = 0
-        vpnLayerIndex.set(1)
-        firewallLayerIndex.set(1)
-        layerStatusNote = "Dual-Stack Guard Ready"
+        vpnLayerIndex.set(DEFAULT_LAYER)
+        firewallLayerIndex.set(DEFAULT_LAYER)
+        lastPostedNotificationText = ""
+        layerStatusNote = "Smart Mode · Layer #1/10 Ready"
         connectionState = "READY"
         broadcastStateEvent("disconnected", "FpsVpnService stopped & normal networking restored")
         Log.i(TAG, "FpsVpnService stopped cleanly.")
@@ -871,20 +1001,20 @@ class FpsVpnService : VpnService() {
     private fun attemptControlledReconnect(reason: String) {
         if (!isSessionPersistedActive()) return
         if (consecutiveRetries >= MAX_RECONNECT_LAYERS) {
-            recordFailure("Layer cycle limit reached ($MAX_RECONNECT_LAYERS/$MAX_RECONNECT_LAYERS)", "ERROR")
+            recordFailure("Sequential recovery limit reached ($MAX_RECONNECT_LAYERS/$MAX_RECONNECT_LAYERS)", "ERROR")
             return
         }
         consecutiveRetries++
-        val nextVpnLayer = (vpnLayerIndex.get() % MAX_RECONNECT_LAYERS) + 1
-        val nextFwLayer = (firewallLayerIndex.get() % MAX_FIREWALL_LAYERS) + 1
+        val nextVpnLayer = minOf(MAX_RECONNECT_LAYERS, vpnLayerIndex.get() + 1)
+        val nextFwLayer = minOf(MAX_FIREWALL_LAYERS, firewallLayerIndex.get() + 1)
         vpnLayerIndex.set(nextVpnLayer)
         firewallLayerIndex.set(nextFwLayer)
         reconnectCounter.incrementAndGet()
         connectionState = "RECONNECTING"
-        layerStatusNote = "Switching to VPN Layer #$nextVpnLayer/$MAX_RECONNECT_LAYERS"
+        layerStatusNote = "Sequential Layer #$nextVpnLayer/$MAX_RECONNECT_LAYERS"
         broadcastStateEvent(
             "reconnecting",
-            "$reason · Backup VPN Layer #$nextVpnLayer/$MAX_RECONNECT_LAYERS"
+            "$reason · Sequential Layer #$nextVpnLayer/$MAX_RECONNECT_LAYERS"
         )
         val delayMs = minOf(2_000L, 600L + (consecutiveRetries * 150L))
         serviceWorkerHandler?.postDelayed({ configureAndStartVpn(forceRebuild = true) }, delayMs)

@@ -116,7 +116,8 @@ public class GamingFirewallPlugin extends Plugin {
         ret.put("uptimeSec", FpsVpnService.getUptimeSeconds());
         ret.put("vpnLayer", FpsVpnService.getVpnLayerIndex());
         ret.put("firewallLayer", FpsVpnService.getFirewallLayerIndex());
-        ret.put("layerStatusNote", FpsVpnService.getLayerStatusNote());
+        String note = FpsVpnService.getLayerStatusNote();
+        ret.put("layerStatusNote", (note != null && !note.isEmpty()) ? note : "Smart Mode · Layer #1/10");
         ret.put("dnsFilterEnabled", FpsVpnService.isDnsFilterActive());
         ret.put("blockedBytes", FpsVpnService.getBlockedBytesTotal());
         ret.put("blockedPackets", FpsVpnService.getBlockedPacketsTotal());
@@ -132,6 +133,7 @@ public class GamingFirewallPlugin extends Plugin {
             blockedArr.put(pkg);
         }
         ret.put("activeBlockedPackages", blockedArr);
+        ret.put("prestagedReady", FpsVpnService.isPrestagedReady());
         return ret;
     }
 
@@ -430,6 +432,70 @@ public class GamingFirewallPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void prestageConfig(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Context unavailable");
+            return;
+        }
+        Set<String> blockedSet = new HashSet<>();
+        JSArray arr = call.getArray("blockedPackages");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                try {
+                    String pkg = arr.getString(i);
+                    if (pkg != null && !pkg.isEmpty()) blockedSet.add(pkg);
+                } catch (JSONException ignored) {}
+            }
+        }
+        Set<String> allowedSet = new HashSet<>();
+        JSArray allowedArr = call.getArray("allowedPackages");
+        if (allowedArr != null) {
+            for (int i = 0; i < allowedArr.length(); i++) {
+                try {
+                    String pkg = allowedArr.getString(i);
+                    if (pkg != null && !pkg.isEmpty()) allowedSet.add(pkg);
+                } catch (JSONException ignored) {}
+            }
+        }
+        boolean blockAllNonSelected = Boolean.TRUE.equals(call.getBoolean("blockAllNonSelected", false));
+        String protectedGame = call.getString("protectedGamePackage", "");
+        boolean dnsFilter = Boolean.TRUE.equals(call.getBoolean("dnsFilter", true));
+
+        FpsVpnService.savePrestagedConfig(
+            ctx.getApplicationContext(),
+            blockedSet,
+            allowedSet,
+            blockAllNonSelected,
+            protectedGame != null ? protectedGame : "",
+            dnsFilter
+        );
+
+        JSObject ret = new JSObject();
+        ret.put("prestaged", true);
+        ret.put("layer1Preloaded", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void escalateLayer(PluginCall call) {
+        Context ctx = getContext();
+        String reason = call.getString("reason", "Load deficit detected");
+        boolean rebuildTunnel = Boolean.TRUE.equals(call.getBoolean("rebuildTunnel", false));
+        int nextLayer = FpsVpnService.escalateSequentialLayer(
+            ctx != null ? ctx.getApplicationContext() : null,
+            reason != null ? reason : "Load deficit detected",
+            rebuildTunnel
+        );
+        JSObject ret = new JSObject();
+        ret.put("escalated", true);
+        ret.put("vpnLayer", nextLayer);
+        ret.put("firewallLayer", FpsVpnService.getFirewallLayerIndex());
+        ret.put("layerStatusNote", FpsVpnService.getLayerStatusNote());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void trimBackgroundApps(PluginCall call) {
         Context ctx = getContext();
         if (ctx == null) {
@@ -449,13 +515,52 @@ public class GamingFirewallPlugin extends Plugin {
 
         JSArray arr = call.getArray("packages");
         String protectedGame = call.getString("protectedGamePackage", "");
+        boolean fastMode = Boolean.TRUE.equals(call.getBoolean("fastMode", false));
+        String selfPkg = ctx.getPackageName();
         int trimmedCount = 0;
-        if (arr != null) {
+
+        if (fastMode) {
+            Set<String> runningPkgs = new HashSet<>();
+            try {
+                java.util.List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
+                if (procs != null) {
+                    for (ActivityManager.RunningAppProcessInfo proc : procs) {
+                        if (proc.pkgList != null) {
+                            for (String rp : proc.pkgList) {
+                                if (rp != null && !rp.isEmpty()) runningPkgs.add(rp);
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            if (!runningPkgs.isEmpty()) {
+                for (String pkg : runningPkgs) {
+                    if (pkg.equals(selfPkg) || pkg.equals(protectedGame)) continue;
+                    if (FpsVpnService.ESSENTIAL_EXCLUDED_PACKAGES.contains(pkg)) continue;
+                    try {
+                        am.killBackgroundProcesses(pkg);
+                        trimmedCount++;
+                    } catch (Exception ignored) {}
+                }
+            } else if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    try {
+                        String pkg = arr.getString(i);
+                        if (pkg == null || pkg.isEmpty()) continue;
+                        if (pkg.equals(selfPkg) || pkg.equals(protectedGame)) continue;
+                        if (FpsVpnService.ESSENTIAL_EXCLUDED_PACKAGES.contains(pkg)) continue;
+                        am.killBackgroundProcesses(pkg);
+                        trimmedCount++;
+                    } catch (Exception ignored) {}
+                }
+            }
+        } else if (arr != null) {
             for (int i = 0; i < arr.length(); i++) {
                 try {
                     String pkg = arr.getString(i);
                     if (pkg == null || pkg.isEmpty()) continue;
-                    if (pkg.equals(ctx.getPackageName()) || pkg.equals(protectedGame)) continue;
+                    if (pkg.equals(selfPkg) || pkg.equals(protectedGame)) continue;
                     if (FpsVpnService.ESSENTIAL_EXCLUDED_PACKAGES.contains(pkg)) continue;
                     am.killBackgroundProcesses(pkg);
                     trimmedCount++;
@@ -471,6 +576,7 @@ public class GamingFirewallPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("trimmedCount", trimmedCount);
         ret.put("freedMb", freedMb);
+        ret.put("fastMode", fastMode);
         call.resolve(ret);
     }
 

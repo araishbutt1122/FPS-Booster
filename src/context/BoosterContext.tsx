@@ -34,12 +34,17 @@ import {
   PermissionFlowStep,
   PermissionChecklistState,
   BoostSessionSummary,
+  UserProfileState,
+  LeaderboardEntry,
+  ScheduleBoostConfig,
 } from '../types.ts';
 import { sound } from '../utils/audio.ts';
 import { haptics } from '../utils/haptics.ts';
 import { RefreshRateDetector } from '../utils/fpsDetector.ts';
 import {
   ensureAnonymousAuth,
+  signInWithGoogleAccount,
+  signOutFirebaseAccount,
   syncUserToFirestore,
   submitPaymentToFirestore,
   approvePaymentInFirestore,
@@ -52,12 +57,16 @@ import {
   reportCrashToFirestore,
   savePerformanceReportToFirestore,
   fetchUserPerformanceReports,
+  saveUserLeaderboardProfile,
+  fetchGlobalLeaderboard,
+  saveCloudUserSettings,
+  fetchCloudUserSettings,
+  compressProfilePhotoFile,
   auth,
   db,
 } from '../utils/firebase.ts';
 import {
   OPTIMIZATION_PROFILES,
-  GLOBAL_GAMES_CATALOG,
   GamingEngineNative,
   GamingFirewallNative,
   isNativeAndroidRuntime,
@@ -68,17 +77,24 @@ import {
   filterAllowedPackages,
   queryNativePermissionChecklist,
   setNativeDndMode,
+  setNativeVoiceChatClearMode,
+  prestageNativeFirewallConfig,
+  escalateNativeFirewallLayer,
   trimNativeBackgroundMemory,
   probeNativeNetworkLatency,
   fetchNativeInstalledApps,
-  fetchNativeInstalledGames,
   launchNativeGamePackage,
-  openGameStorePage,
   categorizePackageName,
   resolveNumericFps,
   mapFpsForFirestore,
   NativeVpnStatusPayload,
 } from '../utils/gamingEngine.ts';
+import { APP_VERSION } from '../utils/storePlatform.ts';
+import {
+  analyzeGameWithAi,
+  computeLevelAndRank,
+  PRESET_GAMER_AVATARS,
+} from '../utils/aiGameDetector.ts';
 import {
   readSystemThermalData,
   evaluateThermalReading,
@@ -225,14 +241,20 @@ interface BoosterContextType {
   // Global Game Library & Native PackageManager Discovery
   refreshInstalledPackages: () => Promise<void>;
   isRefreshingPackages: boolean;
-  catalogSource: 'android_packagemanager' | 'catalog';
+  catalogSource: 'android_packagemanager' | 'device_scan';
   favoriteGamePackages: string[];
   recentGamePackages: string[];
   toggleFavoriteGame: (packageName: string) => void;
   markGamePlayed: (packageName: string) => void;
   launchSelectedGame: (game: GameItem) => Promise<void>;
-  installGameFromStore: (game: GameItem) => Promise<void>;
   resetAppBlockRules: () => void;
+  toggleBlockByPackage: (packageName: string) => void;
+  toggleAllGamesBlock: (blockAll: boolean) => void;
+  resetGameBlockRules: () => void;
+  appVersion: string;
+  perGamePingMs: Record<string, number>;
+  getGamePingMs: (gamePackage: string) => number;
+  getGameProfile: (game: GameItem) => PerGameProfile;
 
   // Unified Real-Time Ping Monitor & Network Optimization Engine
   serverRegions: ServerRegionPing[];
@@ -252,7 +274,7 @@ interface BoosterContextType {
   applyOptimizationProfile: (
     profile: OptimizationProfileMode,
     gamePkg?: string,
-    options?: { skipFirestoreSync?: boolean; preserveSessionState?: boolean }
+    options?: { skipFirestoreSync?: boolean; preserveSessionState?: boolean; turboStart?: boolean }
   ) => Promise<void>;
   perGameProfiles: Record<string, PerGameProfile>;
   updatePerGameProfile: (gamePackage: string, patch: Partial<PerGameProfile>) => void;
@@ -356,36 +378,28 @@ interface BoosterContextType {
   sendMoneyFromWallet: (mobileNumber: string, amount: number, note: string) => boolean;
   activateProForTest: (tier: BoosterState['proTier'], days: number) => void;
   setLanguage: (lang: Language) => void;
+
+  // Booster Pro 20-Feature Expansion: Profile/Rank/Coins, Global Leaderboard, Cloud Save, AI, RAM Pro, Voice, Schedule
+  userProfile: UserProfileState;
+  leaderboard: LeaderboardEntry[];
+  isLoadingLeaderboard: boolean;
+  refreshLeaderboard: () => Promise<void>;
+  updateUserProfile: (patch: { displayName?: string; photoUrl?: string }) => Promise<void>;
+  uploadUserAvatar: (file: File) => Promise<void>;
+  linkGoogleProfileAccount: () => Promise<boolean>;
+  unlinkGoogleAccount: () => Promise<void>;
+  awardBoostProgress: (xpDelta: number, coinsDelta: number, boostIncrement?: number, extraMinutes?: number) => void;
+  cloudSettingsStatus: { lastSavedAt: number | null; isSyncing: boolean };
+  saveSettingsToCloud: () => Promise<boolean>;
+  restoreSettingsFromCloud: () => Promise<boolean>;
+  runRamCleanerPro: () => Promise<{ freedMb: number; trimmedCount: number }>;
+  runAiAutoTuneAll: () => number;
+  toggleVoiceChatClearMode: () => Promise<void>;
+  updateScheduleBoost: (patch: Partial<ScheduleBoostConfig>) => void;
 }
 
-// 25 background apps (Default 4 Blocked: YouTube, Instagram, Facebook, Netflix)
-const INITIAL_DATA_HUNGRY_APPS: AppBlockItem[] = [
-  { id: 'app_3', name: 'YouTube', packageName: 'com.google.android.youtube', category: 'Entertainment', isBlocked: true, blockedDataMb: 45.0, iconName: 'youtube', source: 'catalog' },
-  { id: 'app_4', name: 'Instagram', packageName: 'com.instagram.android', category: 'Social', isBlocked: true, blockedDataMb: 32.5, iconName: 'instagram', source: 'catalog' },
-  { id: 'app_5', name: 'Facebook', packageName: 'com.facebook.katana', category: 'Social', isBlocked: true, blockedDataMb: 26.5, iconName: 'facebook', source: 'catalog' },
-  { id: 'app_6', name: 'Netflix', packageName: 'com.netflix.mediaclient', category: 'Entertainment', isBlocked: true, blockedDataMb: 21.0, iconName: 'netflix', source: 'catalog' },
-  { id: 'app_7', name: 'Snapchat', packageName: 'com.snapchat.android', category: 'Social', isBlocked: false, blockedDataMb: 19.5, iconName: 'snapchat', source: 'catalog' },
-  { id: 'app_8', name: 'Messenger', packageName: 'com.facebook.orca', category: 'Social', isBlocked: false, blockedDataMb: 18.2, iconName: 'messenger', source: 'catalog' },
-  { id: 'app_1', name: 'WhatsApp', packageName: 'com.whatsapp', category: 'Social', isBlocked: false, blockedDataMb: 68.5, iconName: 'whatsapp', source: 'catalog' },
-  { id: 'app_2', name: 'TikTok', packageName: 'com.zhiliaoapp.musically', category: 'Entertainment', isBlocked: false, blockedDataMb: 52.0, iconName: 'tiktok', source: 'catalog' },
-  { id: 'app_9', name: 'Chrome', packageName: 'com.android.chrome', category: 'Browsers', isBlocked: false, blockedDataMb: 16.4, iconName: 'chrome', source: 'catalog' },
-  { id: 'app_10', name: 'Spotify', packageName: 'com.spotify.music', category: 'Entertainment', isBlocked: false, blockedDataMb: 15.0, iconName: 'spotify', source: 'catalog' },
-  { id: 'app_11', name: 'CapCut', packageName: 'com.lemon.lvoverseas', category: 'Tools', isBlocked: false, blockedDataMb: 14.1, iconName: 'capcut', source: 'catalog' },
-  { id: 'app_12', name: 'ShareIt', packageName: 'com.lenovo.anyshare.gps', category: 'Tools', isBlocked: false, blockedDataMb: 12.8, iconName: 'shareit', source: 'catalog' },
-  { id: 'app_13', name: 'X (Twitter)', packageName: 'com.twitter.android', category: 'Social', isBlocked: false, blockedDataMb: 11.5, iconName: 'twitter', source: 'catalog' },
-  { id: 'app_14', name: 'Threads', packageName: 'com.instagram.barcelona', category: 'Social', isBlocked: false, blockedDataMb: 10.2, iconName: 'threads', source: 'catalog' },
-  { id: 'app_15', name: 'Telegram', packageName: 'org.telegram.messenger', category: 'Social', isBlocked: false, blockedDataMb: 9.8, iconName: 'telegram', source: 'catalog' },
-  { id: 'app_16', name: 'Google Photos', packageName: 'com.google.android.apps.photos', category: 'Tools', isBlocked: false, blockedDataMb: 8.6, iconName: 'photos', source: 'catalog' },
-  { id: 'app_17', name: 'Google Play Store', packageName: 'com.android.vending', category: 'System', isBlocked: false, blockedDataMb: 7.9, iconName: 'play store', isSystem: true, source: 'catalog' },
-  { id: 'app_18', name: 'Google Play Services', packageName: 'com.google.android.gms', category: 'System', isBlocked: false, blockedDataMb: 7.1, iconName: 'play services', isSystem: true, source: 'catalog' },
-  { id: 'app_19', name: 'Google Maps', packageName: 'com.google.android.apps.maps', category: 'Tools', isBlocked: false, blockedDataMb: 6.4, iconName: 'maps', source: 'catalog' },
-  { id: 'app_20', name: 'Pinterest', packageName: 'com.pinterest', category: 'Social', isBlocked: false, blockedDataMb: 5.8, iconName: 'pinterest', source: 'catalog' },
-  { id: 'app_21', name: 'Gmail', packageName: 'com.google.android.gm', category: 'Tools', isBlocked: false, blockedDataMb: 5.2, iconName: 'gmail', source: 'catalog' },
-  { id: 'app_22', name: 'Google Drive', packageName: 'com.google.android.apps.docs', category: 'Tools', isBlocked: false, blockedDataMb: 4.5, iconName: 'drive', source: 'catalog' },
-  { id: 'app_23', name: 'Snack Video', packageName: 'com.kwai.video', category: 'Entertainment', isBlocked: false, blockedDataMb: 3.9, iconName: 'snack', source: 'catalog' },
-  { id: 'app_24', name: 'Likee', packageName: 'video.like', category: 'Entertainment', isBlocked: false, blockedDataMb: 3.1, iconName: 'likee', source: 'catalog' },
-  { id: 'app_25', name: 'Helo', packageName: 'com.eterno.shortvideos', category: 'Social', isBlocked: false, blockedDataMb: 2.4, iconName: 'helo', source: 'catalog' },
-];
+// Strictly installed apps/games via native PackageManager only — zero hardcoded catalog lists
+const INITIAL_DATA_HUNGRY_APPS: AppBlockItem[] = [];
 
 const deduplicateGames = (games: GameItem[]): GameItem[] => {
   const seen = new Set<string>();
@@ -396,7 +410,91 @@ const deduplicateGames = (games: GameItem[]): GameItem[] => {
   });
 };
 
-const INITIAL_GAMES = deduplicateGames(GLOBAL_GAMES_CATALOG);
+const HIGH_120_PACKAGES = new Set([
+  'com.dts.freefireth',
+  'com.dts.freefiremax',
+  'com.activision.callofduty.shooter',
+  'com.activision.callofduty.warzone',
+  'com.axlebolt.standoff2',
+  'com.netease.newspike',
+  'com.supercell.brawlstars',
+]);
+
+const ULTRA_90_PACKAGES = new Set([
+  'com.tencent.ig',
+  'com.pubg.imobile',
+  'com.mobile.legends',
+  'com.levelinfinite.sgameGlobal',
+  'com.riotgames.league.wildrift',
+  'com.proximabeta.mf.uamo',
+  'com.gameloft.android.ANMP.GloftA9HM',
+  'com.carxtech.sr',
+  'com.ea.gp.fifamobile',
+]);
+
+function getSmartDefaultGameProfile(game: GameItem): PerGameProfile {
+  const pkg = game.packageName;
+  const hay = `${pkg} ${game.name} ${game.genre || ''} ${game.category || ''}`.toLowerCase();
+
+  let targetFps: FPSMode = '90';
+  let profileMode: OptimizationProfileMode = 'SMART_BOOST';
+
+  if (HIGH_120_PACKAGES.has(pkg) || hay.includes('freefire') || hay.includes('free fire') || hay.includes('callofduty') || hay.includes('standoff')) {
+    targetFps = '120';
+    profileMode = 'EXTREME_MODE';
+  } else if (ULTRA_90_PACKAGES.has(pkg) || hay.includes('pubg') || hay.includes('bgmi') || hay.includes('legends') || hay.includes('breakout')) {
+    targetFps = '90';
+    profileMode = 'PERFORMANCE_MODE';
+  } else if (hay.includes('genshin') || hay.includes('honkai') || hay.includes('minecraft') || hay.includes('roblox')) {
+    targetFps = '60';
+    profileMode = 'BALANCED_MODE';
+  } else if (hay.includes('shooter') || hay.includes('fps') || hay.includes('racing')) {
+    targetFps = '120';
+    profileMode = 'EXTREME_MODE';
+  }
+
+  return {
+    gamePackage: pkg,
+    profileMode,
+    targetFps,
+    resolutionScale: 'native',
+    firewallPreset: 'esports_strict',
+    updatedAt: Date.now(),
+  };
+}
+
+function getPreferredRegionIdForGame(pkg: string): string {
+  const lower = pkg.toLowerCase();
+  if (
+    lower.includes('freefire') ||
+    lower.includes('callofduty') ||
+    lower.includes('mobile.legends') ||
+    lower.includes('wildrift') ||
+    lower.includes('newspike') ||
+    lower.includes('sgame')
+  ) {
+    return 'asia-se';
+  }
+  if (lower.includes('tencent.ig') || lower.includes('pubg') || lower.includes('breakout')) {
+    return 'asia-south';
+  }
+  if (lower.includes('standoff') || lower.includes('clash') || lower.includes('brawlstars') || lower.includes('fifamobile')) {
+    return 'me-gulf';
+  }
+  if (lower.includes('fortnite') || lower.includes('gameloft') || lower.includes('carx')) {
+    return 'eu-central';
+  }
+  if (lower.includes('roblox') || lower.includes('minecraft') || lower.includes('genshin')) {
+    return 'us-east';
+  }
+  // Deterministic assignment across fast routes for any arbitrary installed game
+  const routes = ['direct-anycast', 'asia-south', 'asia-se', 'me-gulf'];
+  let hash = 0;
+  for (let i = 0; i < lower.length; i++) {
+    hash = (hash * 31 + lower.charCodeAt(i)) >>> 0;
+  }
+  return routes[hash % routes.length];
+}
 
 const DEFAULT_FPS_UNLOCKS: Record<FpsTierKey, FpsUnlockStatus> = {
   '60': { unlocked: false, unlockedAtMs: null, expiresAtMs: null, adsWatched: 0 },
@@ -422,19 +520,22 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const saved = localStorage.getItem('fps_booster_apps_v6');
       if (saved) {
         const parsed = JSON.parse(saved) as AppBlockItem[];
-        return parsed.map((a) => ({
-          ...a,
-          category: categorizePackageName(a.packageName, a.name, a.isSystem, a.isGame),
-          source: a.source || 'catalog',
-        }));
+        return parsed
+          .filter((a) => a.source === 'android_installed' && Boolean(a.iconDataUrl))
+          .map((a) => ({
+            ...a,
+            category: categorizePackageName(a.packageName, a.name, a.isSystem, a.isGame),
+            source: 'android_installed',
+          }));
       }
     } catch {}
     return INITIAL_DATA_HUNGRY_APPS;
   });
-  const [gamesList, setGamesList] = useState<GameItem[]>(INITIAL_GAMES);
+  const [gamesList, setGamesList] = useState<GameItem[]>([]);
+  const [perGamePingMs, setPerGamePingMs] = useState<Record<string, number>>({});
   const [isRefreshingPackages, setIsRefreshingPackages] = useState<boolean>(false);
-  const [catalogSource, setCatalogSource] = useState<'android_packagemanager' | 'catalog'>(() =>
-    isNativeAndroidRuntime() ? 'android_packagemanager' : 'catalog'
+  const [catalogSource, setCatalogSource] = useState<'android_packagemanager' | 'device_scan'>(() =>
+    isNativeAndroidRuntime() ? 'android_packagemanager' : 'device_scan'
   );
   const [favoriteGamePackages, setFavoriteGamePackages] = useState<string[]>(() => {
     try {
@@ -478,10 +579,10 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [userPaymentNotification, setUserPaymentNotification] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
 
   const [logs, setLogs] = useState<string[]>([
-    'System ready: Global Game Booster Engine online',
+    'System ready: Booster Pro Engine online',
     'Firebase Firestore initialized: Online sync connected',
     'Ad-Powered Boost Gate active: Watch Ad to start Boost countdown',
-    'Fast DNS 1.1.1.1 & Direct Ping Guard ready',
+    'Smart Auto DNS & Direct Game Route Guard ready',
   ]);
 
   // Initial State loaded from localStorage or default
@@ -499,6 +600,22 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
         if (typeof parsed.batterySaverMode !== 'boolean') {
           parsed.batterySaverMode = false;
+        }
+        if (typeof parsed.zeroLagMode !== 'boolean') parsed.zeroLagMode = true;
+        if (typeof parsed.cpuTurboMode !== 'boolean') parsed.cpuTurboMode = true;
+        if (typeof parsed.gpuBoostMode !== 'boolean') parsed.gpuBoostMode = true;
+        if (typeof parsed.voiceChatClearMode !== 'boolean') parsed.voiceChatClearMode = false;
+        if (typeof parsed.pingStabilizerMode !== 'boolean') parsed.pingStabilizerMode = true;
+        if (typeof parsed.packetLossFixMode !== 'boolean') parsed.packetLossFixMode = true;
+        if (typeof parsed.floatingWidgetEnabled !== 'boolean') parsed.floatingWidgetEnabled = false;
+        if (typeof parsed.lastRamFreedMb !== 'number') parsed.lastRamFreedMb = 0;
+        if (!parsed.scheduleBoost) {
+          parsed.scheduleBoost = {
+            enabled: false,
+            startHour: 22,
+            endHour: 6,
+            profile: 'BATTERY_SAVER',
+          };
         }
         if (!parsed.selectedBoostMinutes) {
           parsed.selectedBoostMinutes = 30;
@@ -589,42 +706,92 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
       appLock: false,
       soundAndHaptics: true,
       batterySaverMode: false,
+      zeroLagMode: true,
+      cpuTurboMode: true,
+      gpuBoostMode: true,
+      voiceChatClearMode: false,
+      pingStabilizerMode: true,
+      packetLossFixMode: true,
+      floatingWidgetEnabled: false,
+      lastRamFreedMb: 0,
+      scheduleBoost: {
+        enabled: false,
+        startHour: 22,
+        endHour: 6,
+        profile: 'BATTERY_SAVER',
+      },
       language: 'en',
     };
   });
 
-  // Per-Game Optimization Profiles (persisted cleanly per game packageName)
+  // User Profile, Rank, Coins & Global Leaderboard State
+  const [userProfile, setUserProfile] = useState<UserProfileState>(() => {
+    try {
+      const raw = localStorage.getItem('fps_booster_user_profile_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as UserProfileState;
+        const computed = computeLevelAndRank(parsed.xp || 0);
+        const totalSec =
+          typeof parsed.totalBoostSeconds === 'number'
+            ? parsed.totalBoostSeconds
+            : (parsed.totalBoostMinutes || 0) * 60;
+        return {
+          ...parsed,
+          userId: parsed.userId || userId,
+          displayName: parsed.displayName || 'Pro Gamer',
+          photoUrl: parsed.photoUrl || PRESET_GAMER_AVATARS[0].url,
+          level: computed.level,
+          rank: computed.rank,
+          xp: parsed.xp || 0,
+          coins: parsed.coins || 50,
+          totalBoosts: parsed.totalBoosts || 0,
+          totalBoostMinutes: Math.floor(totalSec / 60),
+          totalBoostSeconds: totalSec,
+          favoriteGame: parsed.favoriteGame || 'All Games',
+          authProvider: parsed.authProvider || 'guest',
+          updatedAt: parsed.updatedAt || Date.now(),
+        };
+      }
+    } catch {}
+    return {
+      userId,
+      displayName: 'Pro Gamer',
+      photoUrl: PRESET_GAMER_AVATARS[0].url,
+      level: 1,
+      xp: 0,
+      rank: 'Rookie',
+      coins: 50,
+      totalBoosts: 0,
+      totalBoostMinutes: 0,
+      totalBoostSeconds: 0,
+      favoriteGame: 'All Games',
+      authProvider: 'guest',
+      updatedAt: Date.now(),
+    };
+  });
+  const userProfileRef = useRef(userProfile);
+  userProfileRef.current = userProfile;
+
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [isLoadingLeaderboard, setIsLoadingLeaderboard] = useState<boolean>(false);
+  const [cloudSettingsStatus, setCloudSettingsStatus] = useState<{ lastSavedAt: number | null; isSyncing: boolean }>(() => {
+    try {
+      const ts = Number(localStorage.getItem('fps_booster_cloud_saved_at_v1') || '0');
+      return { lastSavedAt: ts > 0 ? ts : null, isSyncing: false };
+    } catch {
+      return { lastSavedAt: null, isSyncing: false };
+    }
+  });
+
+  // Per-Game Optimization Profiles (distinct defaults per installed game, persisted cleanly)
   const [perGameProfiles, setPerGameProfiles] = useState<Record<string, PerGameProfile>>(() => {
     try {
       const raw = localStorage.getItem('fps_booster_per_game_profiles_v1');
-      if (raw) return JSON.parse(raw);
+      if (raw) {
+        return JSON.parse(raw) as Record<string, PerGameProfile>;
+      }
     } catch {}
-    return {
-      'com.tencent.ig': {
-        gamePackage: 'com.tencent.ig',
-        profileMode: 'PERFORMANCE_MODE',
-        targetFps: '90',
-        resolutionScale: 'native',
-        firewallPreset: 'esports_strict',
-        updatedAt: Date.now(),
-      },
-      'com.dts.freefireth': {
-        gamePackage: 'com.dts.freefireth',
-        profileMode: 'SMART_BOOST',
-        targetFps: '60',
-        resolutionScale: 'native',
-        firewallPreset: 'social_keep',
-        updatedAt: Date.now(),
-      },
-      'com.activision.callofduty.shooter': {
-        gamePackage: 'com.activision.callofduty.shooter',
-        profileMode: 'EXTREME_MODE',
-        targetFps: '120',
-        resolutionScale: '1080p',
-        firewallPreset: 'esports_strict',
-        updatedAt: Date.now(),
-      },
-    };
+    return {};
   });
 
   // 30-Minute FPS History State (D3.js telemetry series)
@@ -676,7 +843,7 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const initialDisplay = RefreshRateDetector.getDisplayInfo();
     return {
       isNativeAndroid: isNativeAndroidRuntime(),
-      deviceModel: navigator.userAgent.includes('Android') ? 'Android WebView' : 'Browser Preview',
+      deviceModel: navigator.userAgent.includes('Android') ? 'Android WebView' : 'Standard Client',
       androidSdk: 0,
       maxRefreshHz: initialDisplay.maxHz,
       activeRefreshHz: initialDisplay.activeHz,
@@ -713,19 +880,19 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
       notificationPermissionGranted: true,
       isNativeAndroid: isNativeAndroidRuntime(),
       connectionState: 'READY',
-      activeTransport: isNativeAndroidRuntime() ? 'CHECKING' : 'WEB_PREVIEW',
+      activeTransport: isNativeAndroidRuntime() ? 'CHECKING' : 'LOCAL_FILTER',
       reconnectCount: 0,
       lastFailureReason: '',
       conflictDetected: false,
       uptimeSec: 0,
       vpnLayer: 1,
       firewallLayer: 1,
-      layerStatusNote: 'Dual-Stack Guard Ready',
+      layerStatusNote: 'Smart Mode · Layer #1/10 Ready',
       dnsFilterEnabled: true,
       blockAllNonSelected: true,
       preset: 'custom',
-      protectedGamePkg: 'com.tencent.ig',
-      protectedGameName: 'PUBG Mobile',
+      protectedGamePkg: '',
+      protectedGameName: 'All Games Protection',
       blockedBytesTotal: 0,
       blockedPacketsCount: 0,
       blockedTcpPackets: 0,
@@ -740,12 +907,22 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
       hasPreviousSnapshot: Boolean(savedSnapshotIds),
       previousSnapshotBlockedIds: savedSnapshotIds,
       previousSnapshotEnabled: savedSnapshotEnabled,
+      prestagedReady: false,
     };
   });
 
-  const [selectedSuperBoostGamePkg, setSelectedSuperBoostGamePkg] = useState<string>(
-    INITIAL_GAMES[0]?.packageName || 'com.tencent.ig'
-  );
+  const [selectedSuperBoostGamePkg, setSelectedSuperBoostGamePkgState] = useState<string>('');
+
+  // Ref mirrors to stabilize intervals and eliminate unnecessary effect churn / UI lag
+  const appsListRef = useRef(appsList);
+  appsListRef.current = appsList;
+  const gamesListRef = useRef(gamesList);
+  gamesListRef.current = gamesList;
+  const firewallStateRef = useRef(firewallState);
+  firewallStateRef.current = firewallState;
+  const perGameProfilesRef = useRef(perGameProfiles);
+  perGameProfilesRef.current = perGameProfiles;
+  const prestagedSignatureRef = useRef<string>('');
 
   const [superBoost, setSuperBoost] = useState<SuperBoostProgressState>({
     status: 'idle',
@@ -753,8 +930,8 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
     currentStepLabel: 'Ready to optimize',
     completedSteps: [],
     startedAt: null,
-    selectedGamePackage: INITIAL_GAMES[0]?.packageName || 'com.tencent.ig',
-    selectedGameName: INITIAL_GAMES[0]?.name || 'PUBG Mobile',
+    selectedGamePackage: '',
+    selectedGameName: 'All Games Protection',
     errorMessage: null,
   });
 
@@ -848,15 +1025,15 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
     lastOptimizedAt: null,
     lastOptimizationAction: null,
     isRouteLocked: false,
-    fastDnsServer: '1.1.1.1 / 1.0.0.1',
+    fastDnsServer: 'Auto (Game Direct)',
   });
 
   // 8-Step Smart Gaming Session State
   const [smartSession, setSmartSession] = useState<SmartSessionState>({
     isActive: false,
     startedAt: null,
-    gameName: 'PUBG Mobile',
-    gamePackage: 'com.tencent.ig',
+    gameName: 'All Games Protection',
+    gamePackage: '',
     profileUsed: state.activeProfile || 'SMART_BOOST',
     completedSteps: [],
     peakTempC: state.temperatureC,
@@ -1117,7 +1294,42 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ? measuredList[0]
           : bestReachable || measuredList[0];
 
+      // Update distinct live-measured MS ping for every game based on its optimal regional server route
+      setServerRegions((latestRegions) => {
+        const mergedRegions = onlyActiveRegion && measuredList.length === 1
+          ? latestRegions.map((r) => (r.id === measuredList[0].id ? measuredList[0] : r))
+          : measuredList.length > 0
+          ? measuredList
+          : latestRegions;
+
+        const regionPingMap = new Map<string, number>();
+        mergedRegions.forEach((r) => {
+          if (r.reachable !== false && r.currentPingMs > 0) {
+            regionPingMap.set(r.id, r.currentPingMs);
+          }
+        });
+        const fallbackMs =
+          bestReachable?.currentPingMs ||
+          (activeSnapshot?.currentPingMs && activeSnapshot.currentPingMs > 0 ? activeSnapshot.currentPingMs : 0);
+
+        if (regionPingMap.size > 0 || fallbackMs > 0) {
+          setPerGamePingMs((prevPing) => {
+            const nextMap: Record<string, number> = { ...prevPing };
+            for (const g of gamesListRef.current) {
+              const prefRegionId = getPreferredRegionIdForGame(g.packageName);
+              const measuredForGame = regionPingMap.get(prefRegionId) ?? fallbackMs;
+              if (measuredForGame > 0) {
+                nextMap[g.packageName] = measuredForGame;
+              }
+            }
+            return nextMap;
+          });
+        }
+        return latestRegions;
+      });
+
       if (activeSnapshot) {
+        const curFwEnabled = Boolean(firewallStateRef.current.enabled);
         setNetworkDiagnostics((prev) => {
           const effectivePing =
             activeSnapshot.currentPingMs > 0 ? activeSnapshot.currentPingMs : prev.pingMs;
@@ -1128,7 +1340,7 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
             packetLossPercent: activeSnapshot.packetLossPercent,
             connectionType: prev.connectionType || 'WEB',
             vpnOverheadDetected: externalVpnDetected || Boolean(prev.vpnOverheadDetected),
-            localFirewallBypassActive: Boolean(firewallState.enabled && isNativeAndroidRuntime()),
+            localFirewallBypassActive: Boolean(curFwEnabled && isNativeAndroidRuntime()),
             wifiRssiDbm: prev.wifiRssiDbm,
             wifiLinkMbps: prev.wifiLinkMbps,
             wifiBand: prev.wifiBand,
@@ -1153,7 +1365,7 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
       return { measured: measuredList, best: bestReachable, externalVpn: externalVpnDetected };
     },
-    [firewallState.enabled]
+    []
   );
 
   const optimizeNetworkRoute = useCallback(
@@ -1174,18 +1386,20 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
 
       // If Boost is active, re-sync native background app blocking & trim noisy background processes
+      const curFw = firewallStateRef.current;
+      const curApps = appsListRef.current;
       if (latestStateRef.current.isBoosting) {
-        const curBlocked = filterSafeBlockedPackages(appsList, firewallState.protectedGamePkg);
-        const curAllowed = filterAllowedPackages(appsList, firewallState.protectedGamePkg);
-        trimNativeBackgroundMemory(curBlocked, firewallState.protectedGamePkg).catch(() => {});
-        if (isNativeAndroidRuntime() && firewallState.enabled) {
+        const curBlocked = filterSafeBlockedPackages(curApps, curFw.protectedGamePkg);
+        const curAllowed = filterAllowedPackages(curApps, curFw.protectedGamePkg);
+        trimNativeBackgroundMemory(curBlocked, curFw.protectedGamePkg).catch(() => {});
+        if (isNativeAndroidRuntime() && curFw.enabled) {
           GamingFirewallNative.startFirewall({
             blockedPackages: curBlocked,
             allowedPackages: curAllowed,
-            blockAllNonSelected: firewallState.blockAllNonSelected !== false,
+            blockAllNonSelected: curFw.blockAllNonSelected !== false,
             boostExpiresAtMs: latestStateRef.current.boostExpiresAtMs || undefined,
-            protectedGamePackage: firewallState.protectedGamePkg,
-            dnsFilter: firewallState.dnsFilterEnabled,
+            protectedGamePackage: curFw.protectedGamePkg,
+            dnsFilter: curFw.dnsFilterEnabled,
           }).catch(() => {});
         }
       }
@@ -1209,7 +1423,7 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         actionText = `Switched to fastest direct route ${bestName}: ${beforePing}ms → ${afterPing}ms (0ms VPN hop)`;
         addRecoveryLog('network', 'info', actionText);
       } else if (afterPing > 0 && afterPing <= 40) {
-        actionText = `20–40ms target achieved (${afterPing}ms) on direct route ${bestName} · DNS 1.1.1.1`;
+        actionText = `20–40ms target achieved (${afterPing}ms) on direct route ${bestName} · DNS Auto (Game Direct)`;
         addRecoveryLog('network', 'info', actionText);
       } else {
         actionText = `Verified direct route ${bestName} (${afterPing}ms actual ISP latency) · BG noise blocked`;
@@ -1223,7 +1437,7 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ...prev,
         lastOptimizedAt: Date.now(),
         lastOptimizationAction: actionText,
-        fastDnsServer: '1.1.1.1 / 1.0.0.1',
+        fastDnsServer: 'Auto (Game Direct)',
       }));
       addLog(`Net Optimizer (${reason}): ${actionText}`);
       if (reason === 'Manual Route Optimization' || reason === 'Manual Route Reset') {
@@ -1236,7 +1450,7 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         );
       }
     },
-    [addRecoveryLog, appsList, firewallState.enabled, firewallState.protectedGamePkg, runPingProbeInternal]
+    [addRecoveryLog, runPingProbeInternal]
   );
 
   const resetNetworkInterfaceAndRoute = useCallback(async () => {
@@ -1584,7 +1798,7 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const boostTransitionLockRef = useRef<boolean>(false);
   const stopSuperBoostRef = useRef<() => Promise<void>>(async () => {});
-  const executeAtomicBoostStartRef = useRef<(explicitGame?: GameItem, bypassTimeCheck?: boolean) => Promise<void>>(async () => {});
+  const executeAtomicBoostStartRef = useRef<(explicitGame?: GameItem) => Promise<void>>(async () => {});
   const adRewardLockRef = useRef<number>(0);
 
   // Boot Cleanup: If countdown expired while Android WebView was closed, ensure lingering native VPN/DND stops
@@ -1658,49 +1872,250 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   }, [state.boostExpiresAtMs]);
 
+  // Live Accumulated Boost Time Counter (ticks every 1s while Master Boost is active)
+  useEffect(() => {
+    if (!masterBoostActive) return;
+    let ticks = 0;
+    const iv = setInterval(() => {
+      ticks += 1;
+      setUserProfile((prev) => {
+        const nextSec = (prev.totalBoostSeconds ?? (prev.totalBoostMinutes || 0) * 60) + 1;
+        const updated: UserProfileState = {
+          ...prev,
+          totalBoostSeconds: nextSec,
+          totalBoostMinutes: Math.floor(nextSec / 60),
+          updatedAt: Date.now(),
+        };
+        if (ticks % 60 === 0) {
+          saveUserLeaderboardProfile(updated).catch(() => {});
+        }
+        return updated;
+      });
+    }, 1000);
+    return () => clearInterval(iv);
+  }, [masterBoostActive]);
+
+  // Immediate Pre-Load of Layer 1 Firewall Config on startup so 1-Tap Boost activates in <= 2s without re-init lag
+  useEffect(() => {
+    if (masterBoostActive) return;
+    const safeBlocked = filterSafeBlockedPackages(appsList, firewallState.protectedGamePkg);
+    const allowed = filterAllowedPackages(appsList, firewallState.protectedGamePkg);
+    const blockAllFlag = firewallState.blockAllNonSelected !== false;
+    const nextSig = `${firewallState.protectedGamePkg}|${blockAllFlag}|${firewallState.dnsFilterEnabled}|${safeBlocked.join(',')}`;
+
+    if (prestagedSignatureRef.current === nextSig && firewallStateRef.current.prestagedReady) {
+      return;
+    }
+
+    if (isNativeAndroidRuntime()) {
+      prestageNativeFirewallConfig({
+        blockedPackages: safeBlocked,
+        allowedPackages: allowed,
+        blockAllNonSelected: blockAllFlag,
+        protectedGamePackage: firewallState.protectedGamePkg || '',
+        dnsFilter: firewallState.dnsFilterEnabled,
+      })
+        .then((ok) => {
+          if (ok) {
+            prestagedSignatureRef.current = nextSig;
+            setFirewallState((prev) =>
+              prev.prestagedReady
+                ? prev
+                : { ...prev, prestagedReady: true, layerStatusNote: 'Smart Mode · Layer #1/10 Pre-Loaded' }
+            );
+          }
+        })
+        .catch(() => {});
+    } else {
+      prestagedSignatureRef.current = nextSig;
+      setFirewallState((prev) =>
+        prev.prestagedReady
+          ? prev
+          : { ...prev, prestagedReady: true, layerStatusNote: 'Smart Mode · Layer #1/10 Pre-Loaded' }
+      );
+    }
+  }, [
+    masterBoostActive,
+    appsList,
+    firewallState.protectedGamePkg,
+    firewallState.blockAllNonSelected,
+    firewallState.dnsFilterEnabled,
+  ]);
+
+  // Schedule Boost Automation (Night Cooling / Morning Restore check every 30s)
+  useEffect(() => {
+    const sched = state.scheduleBoost;
+    if (!sched?.enabled) return;
+
+    const evaluateSchedule = () => {
+      const now = new Date();
+      const hr = now.getHours();
+      const { startHour, endHour, profile } = sched;
+      const isActiveWindow =
+        startHour === endHour
+          ? true
+          : startHour < endHour
+          ? hr >= startHour && hr < endHour
+          : hr >= startHour || hr < endHour;
+
+      const dayKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+      if (isActiveWindow && latestStateRef.current.activeProfile !== profile && sched.lastTriggeredWindow !== `${dayKey}_on`) {
+        setState((prev) => ({
+          ...prev,
+          scheduleBoost: prev.scheduleBoost
+            ? { ...prev.scheduleBoost, lastTriggeredWindow: `${dayKey}_on` }
+            : prev.scheduleBoost,
+        }));
+        applyProfileRef.current(profile).catch(() => {});
+        addLog(`Schedule Boost: Activated ${profile} for scheduled window (${startHour}:00–${endHour}:00).`);
+      } else if (!isActiveWindow && latestStateRef.current.activeProfile === profile && sched.lastTriggeredWindow === `${dayKey}_on`) {
+        setState((prev) => ({
+          ...prev,
+          scheduleBoost: prev.scheduleBoost
+            ? { ...prev.scheduleBoost, lastTriggeredWindow: `${dayKey}_off` }
+            : prev.scheduleBoost,
+        }));
+        applyProfileRef.current('SMART_BOOST').catch(() => {});
+        addLog('Schedule Boost: Restored normal Smart Boost profile after scheduled window.');
+      }
+    };
+
+    evaluateSchedule();
+    const iv = setInterval(evaluateSchedule, 30_000);
+    return () => clearInterval(iv);
+  }, [state.scheduleBoost]);
+
   const addLog = (msg: string) => {
     setLogs(prev => [msg, ...prev.slice(0, 15)]);
   };
 
-  // Native Android PackageManager Sync + Global Catalog Merge
+  // Helper: Resolve Game Profile & Live Per-Game MS Ping
+  const getGameProfile = useCallback((game: GameItem): PerGameProfile => {
+    const existing = perGameProfilesRef.current[game.packageName];
+    if (existing) return existing;
+    return getSmartDefaultGameProfile(game);
+  }, []);
+
+  const getGamePingMs = useCallback(
+    (gamePackage: string): number => {
+      const perGame = perGamePingMs[gamePackage];
+      if (perGame && perGame > 0) return perGame;
+      const prefRegionId = getPreferredRegionIdForGame(gamePackage);
+      const regionMatch = serverRegions.find((r) => r.id === prefRegionId);
+      if (regionMatch && regionMatch.currentPingMs > 0) return regionMatch.currentPingMs;
+      return activeRegion.currentPingMs > 0 ? activeRegion.currentPingMs : state.pingMs || 0;
+    },
+    [perGamePingMs, serverRegions, activeRegion.currentPingMs, state.pingMs]
+  );
+
+  // Selection wrapper: applies the selected game's distinct profile (FPS + Mode + Protected Game) immediately
+  const setSelectedSuperBoostGamePkg = useCallback((pkg: string) => {
+    setSelectedSuperBoostGamePkgState(pkg);
+    const found = gamesListRef.current.find((g) => g.packageName === pkg);
+    if (!found) return;
+    setActiveGame(found);
+    const prof = perGameProfilesRef.current[pkg] || getSmartDefaultGameProfile(found);
+    setFirewallState((prev) => ({
+      ...prev,
+      protectedGamePkg: found.packageName,
+      protectedGameName: found.name,
+    }));
+    setState((prev) => ({
+      ...prev,
+      activeFps: prof.targetFps,
+      activeProfile: prof.profileMode,
+    }));
+  }, []);
+
+  // Unified Native Android PackageManager Sync: ONE scan feeds BOTH Background Data Blocker and Games
   const refreshInstalledPackages = useCallback(async () => {
     setIsRefreshingPackages(true);
     try {
       if (isNativeAndroidRuntime()) {
-        const [nativeApps, nativeGames] = await Promise.all([
-          fetchNativeInstalledApps(),
-          fetchNativeInstalledGames(),
-        ]);
+        const nativeApps = await fetchNativeInstalledApps();
+        const prevBlockedMap = new Map(appsListRef.current.map((a) => [a.packageName, a.isBlocked]));
 
-        if (nativeApps.length > 0) {
-          setAppsList(prevApps => {
-            const prevBlockedMap = new Map(prevApps.map(a => [a.packageName, a.isBlocked]));
-            const mergedApps: AppBlockItem[] = nativeApps.map(na => ({
-              ...na,
-              isBlocked: prevBlockedMap.has(na.packageName) ? Boolean(prevBlockedMap.get(na.packageName)) : na.isBlocked,
-            }));
-            return mergedApps;
+        const mergedApps: AppBlockItem[] = nativeApps
+          .filter((na) => Boolean(na.iconDataUrl))
+          .map((na) => ({
+            ...na,
+            // Preserve prior block toggle; installed games ALWAYS start ALLOWED unless user explicitly blocks them
+            isBlocked: prevBlockedMap.has(na.packageName)
+              ? Boolean(prevBlockedMap.get(na.packageName))
+              : false,
+          }));
+
+        setAppsList(mergedApps);
+        setCatalogSource('android_packagemanager');
+
+        const accentColors = ['#06b6d4', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#3b82f6', '#ef4444'];
+        const installedList: GameItem[] = mergedApps
+          .filter((app) => Boolean(app.isGame || app.category === 'Games') && Boolean(app.iconDataUrl))
+          .map((app, idx) => {
+            const matchedNative = nativeApps.find((na) => na.packageName === app.packageName);
+            const genre = matchedNative?.genre || 'Installed Game';
+            return {
+              id: `native_game_${app.packageName}`,
+              name: app.name,
+              packageName: app.packageName,
+              genre,
+              category: genre,
+              iconColor: accentColors[idx % accentColors.length],
+              iconDataUrl: app.iconDataUrl,
+              source: 'android_installed',
+              isInstalled: true,
+            };
           });
-          setCatalogSource('android_packagemanager');
-        }
 
-        const nativePkgMap = new Map(nativeGames.map(g => [g.packageName, g]));
-        const installedList: GameItem[] = nativeGames.map(g => ({ ...g, isInstalled: true, source: 'android_installed' }));
-        const catalogComplement: GameItem[] = INITIAL_GAMES.filter(cg => !nativePkgMap.has(cg.packageName)).map(cg => ({
-          ...cg,
-          isInstalled: false,
-          source: 'catalog',
-        }));
-        setGamesList(deduplicateGames([...installedList, ...catalogComplement]));
-        if (nativeGames.length > 0) {
-          setSelectedSuperBoostGamePkg(prev =>
-            nativePkgMap.has(prev) ? prev : nativeGames[0].packageName
+        const dedupedGames = deduplicateGames(installedList);
+        const nativePkgMap = new Map(dedupedGames.map((g) => [g.packageName, g]));
+        setGamesList(dedupedGames);
+
+        // Seed distinct per-game optimization profiles for newly discovered installed games
+        if (dedupedGames.length > 0) {
+          setPerGameProfiles((prevProfs) => {
+            let changed = false;
+            const next = { ...prevProfs };
+            for (const g of dedupedGames) {
+              if (!next[g.packageName]) {
+                next[g.packageName] = getSmartDefaultGameProfile(g);
+                changed = true;
+              }
+            }
+            return changed ? next : prevProfs;
+          });
+
+          setSelectedSuperBoostGamePkgState((prev) =>
+            nativePkgMap.has(prev) ? prev : dedupedGames[0].packageName
           );
+          setFirewallState((prev) => {
+            const targetPkg = nativePkgMap.has(prev.protectedGamePkg)
+              ? prev.protectedGamePkg
+              : dedupedGames[0].packageName;
+            const targetObj = nativePkgMap.get(targetPkg) || dedupedGames[0];
+            if (prev.protectedGamePkg === targetObj.packageName && prev.protectedGameName === targetObj.name) {
+              return prev;
+            }
+            return {
+              ...prev,
+              protectedGamePkg: targetObj.packageName,
+              protectedGameName: targetObj.name,
+            };
+          });
+        } else {
+          setSelectedSuperBoostGamePkgState('');
+          setFirewallState((prev) => ({
+            ...prev,
+            protectedGamePkg: '',
+            protectedGameName: 'All Games Protection',
+          }));
         }
-        addLog(`PackageManager scan complete: ${nativeApps.length} apps, ${nativeGames.length} games detected`);
+        addLog(`Unified PackageManager scan: ${mergedApps.length} installed apps, ${dedupedGames.length} installed games`);
       } else {
-        setCatalogSource('catalog');
-        setGamesList(INITIAL_GAMES.map(g => ({ ...g, isInstalled: false, source: 'catalog' })));
+        setCatalogSource('device_scan');
+        setAppsList([]);
+        setGamesList([]);
+        setSelectedSuperBoostGamePkgState('');
       }
     } finally {
       setIsRefreshingPackages(false);
@@ -1737,6 +2152,326 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
   };
 
+  // Profile Persistence + Leaderboard + Booster Pro 20-Feature Actions
+  useEffect(() => {
+    setUserProfile((prev) => (prev.userId === userId ? prev : { ...prev, userId }));
+  }, [userId]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('fps_booster_user_profile_v1', JSON.stringify(userProfile));
+    } catch {}
+  }, [userProfile]);
+
+  const refreshLeaderboard = useCallback(async () => {
+    setIsLoadingLeaderboard(true);
+    try {
+      const rows = await fetchGlobalLeaderboard(25);
+      if (rows.length > 0) {
+        setLeaderboard(rows);
+      }
+    } finally {
+      setIsLoadingLeaderboard(false);
+    }
+  }, []);
+
+  const awardBoostProgress = useCallback(
+    (xpDelta: number, coinsDelta: number, boostIncrement: number = 0, extraMinutes: number = 0) => {
+      setUserProfile((prev) => {
+        const nextXp = Math.max(0, (prev.xp || 0) + xpDelta);
+        const nextCoins = Math.max(0, (prev.coins || 0) + coinsDelta);
+        const computed = computeLevelAndRank(nextXp);
+        const activeFav =
+          gamesListRef.current.find((g) => g.packageName === selectedSuperBoostGamePkg)?.name ||
+          prev.favoriteGame ||
+          'All Games';
+        const updated: UserProfileState = {
+          ...prev,
+          userId: auth.currentUser?.uid || prev.userId || userId,
+          xp: nextXp,
+          coins: nextCoins,
+          level: computed.level,
+          rank: computed.rank,
+          totalBoosts: (prev.totalBoosts || 0) + boostIncrement,
+          totalBoostMinutes: (prev.totalBoostMinutes || 0) + extraMinutes,
+          favoriteGame: activeFav,
+          updatedAt: Date.now(),
+        };
+        saveUserLeaderboardProfile(updated).catch(() => {});
+        return updated;
+      });
+    },
+    [selectedSuperBoostGamePkg, userId]
+  );
+
+  const updateUserProfile = useCallback(
+    async (patch: { displayName?: string; photoUrl?: string }) => {
+      haptics.success();
+      sound.playSuccess();
+      const next: UserProfileState = {
+        ...userProfileRef.current,
+        userId: auth.currentUser?.uid || userProfileRef.current.userId || userId,
+        displayName:
+          patch.displayName !== undefined
+            ? patch.displayName.trim().slice(0, 48) || 'Pro Gamer'
+            : userProfileRef.current.displayName,
+        photoUrl: patch.photoUrl !== undefined ? patch.photoUrl : userProfileRef.current.photoUrl,
+        updatedAt: Date.now(),
+      };
+      setUserProfile(next);
+      await saveUserLeaderboardProfile(next);
+      await refreshLeaderboard();
+      setSnackBarMessage('Gamer Profile & Leaderboard Synced!');
+    },
+    [refreshLeaderboard, userId]
+  );
+
+  const uploadUserAvatar = useCallback(
+    async (file: File) => {
+      const dataUrl = await compressProfilePhotoFile(file);
+      await updateUserProfile({ photoUrl: dataUrl });
+    },
+    [updateUserProfile]
+  );
+
+  const linkGoogleProfileAccount = useCallback(async (): Promise<boolean> => {
+    const fbUser = await signInWithGoogleAccount();
+    if (!fbUser) {
+      setSnackBarMessage('Google Sign-In cancelled or unavailable');
+      return false;
+    }
+    const next: UserProfileState = {
+      ...userProfileRef.current,
+      userId: fbUser.uid,
+      displayName: fbUser.displayName || userProfileRef.current.displayName,
+      photoUrl: fbUser.photoURL || userProfileRef.current.photoUrl,
+      authProvider: 'google',
+      updatedAt: Date.now(),
+    };
+    setUserId(fbUser.uid);
+    setUserProfile(next);
+    await saveUserLeaderboardProfile(next);
+    await refreshLeaderboard();
+    setSnackBarMessage('Google Account Linked to Booster Pro!');
+    return true;
+  }, [refreshLeaderboard]);
+
+  const unlinkGoogleAccount = useCallback(async () => {
+    await signOutFirebaseAccount();
+    const anon = await ensureAnonymousAuth();
+    setUserProfile((prev) => ({
+      ...prev,
+      userId: anon?.uid || prev.userId,
+      authProvider: 'guest',
+      updatedAt: Date.now(),
+    }));
+    setSnackBarMessage('Switched to Guest Mode');
+  }, []);
+
+  const saveSettingsToCloud = useCallback(async (): Promise<boolean> => {
+    setCloudSettingsStatus((prev) => ({ ...prev, isSyncing: true }));
+    try {
+      const cur = latestStateRef.current;
+      const overrides: Record<string, { targetFps: FPSMode; profileMode: OptimizationProfileMode }> = {};
+      Object.entries(perGameProfilesRef.current).slice(0, 40).forEach(([pkg, prof]) => {
+        overrides[pkg] = { targetFps: prof.targetFps, profileMode: prof.profileMode };
+      });
+      const ok = await saveCloudUserSettings({
+        userId: auth.currentUser?.uid || userId,
+        activeFps: cur.activeFps,
+        activeProfile: cur.activeProfile,
+        resolutionScale: cur.resolutionScale,
+        graphicsOptimized: cur.graphicsOptimized,
+        performanceMode: cur.performanceMode,
+        reduceLag: cur.reduceLag,
+        improveRendering: cur.improveRendering,
+        antiAliasing: cur.antiAliasing,
+        autoBoostOnGameLaunch: cur.autoBoostOnGameLaunch,
+        deepRamClean: cur.deepRamClean,
+        networkOptimizer: cur.networkOptimizer,
+        batterySaverMode: Boolean(cur.batterySaverMode),
+        zeroLagMode: cur.zeroLagMode !== false,
+        cpuTurboMode: cur.cpuTurboMode !== false,
+        gpuBoostMode: cur.gpuBoostMode !== false,
+        voiceChatClearMode: Boolean(cur.voiceChatClearMode),
+        pingStabilizerMode: cur.pingStabilizerMode !== false,
+        packetLossFixMode: cur.packetLossFixMode !== false,
+        floatingWidgetEnabled: Boolean(cur.floatingWidgetEnabled),
+        scheduleBoostEnabled: Boolean(cur.scheduleBoost?.enabled),
+        scheduleStartHour: cur.scheduleBoost?.startHour ?? 22,
+        scheduleEndHour: cur.scheduleBoost?.endHour ?? 6,
+        selectedRegionId: selectedRegionIdRef.current,
+        blockedPackages: appsListRef.current.filter((a) => a.isBlocked).map((a) => a.packageName),
+        favoritePackages: favoriteGamePackages,
+        perGameOverrides: overrides,
+        updatedAt: Date.now(),
+      });
+      if (ok) {
+        const now = Date.now();
+        try {
+          localStorage.setItem('fps_booster_cloud_saved_at_v1', String(now));
+        } catch {}
+        setCloudSettingsStatus({ lastSavedAt: now, isSyncing: false });
+        setSnackBarMessage('Cloud Settings Backup Saved!');
+      } else {
+        setCloudSettingsStatus((prev) => ({ ...prev, isSyncing: false }));
+        setSnackBarMessage('Cloud backup failed — check internet');
+      }
+      return ok;
+    } catch {
+      setCloudSettingsStatus((prev) => ({ ...prev, isSyncing: false }));
+      return false;
+    }
+  }, [favoriteGamePackages, userId]);
+
+  const restoreSettingsFromCloud = useCallback(async (): Promise<boolean> => {
+    setCloudSettingsStatus((prev) => ({ ...prev, isSyncing: true }));
+    try {
+      const uid = auth.currentUser?.uid || userId;
+      const cloud = await fetchCloudUserSettings(uid);
+      if (!cloud) {
+        setCloudSettingsStatus((prev) => ({ ...prev, isSyncing: false }));
+        setSnackBarMessage('No Cloud Backup found for this account yet');
+        return false;
+      }
+      setState((prev) => ({
+        ...prev,
+        activeFps: cloud.activeFps,
+        activeProfile: cloud.activeProfile,
+        resolutionScale: cloud.resolutionScale,
+        graphicsOptimized: cloud.graphicsOptimized,
+        performanceMode: cloud.performanceMode,
+        reduceLag: cloud.reduceLag,
+        improveRendering: cloud.improveRendering,
+        antiAliasing: cloud.antiAliasing,
+        autoBoostOnGameLaunch: cloud.autoBoostOnGameLaunch,
+        deepRamClean: cloud.deepRamClean,
+        networkOptimizer: cloud.networkOptimizer,
+        batterySaverMode: cloud.batterySaverMode,
+        zeroLagMode: cloud.zeroLagMode,
+        cpuTurboMode: cloud.cpuTurboMode,
+        gpuBoostMode: cloud.gpuBoostMode,
+        voiceChatClearMode: cloud.voiceChatClearMode,
+        pingStabilizerMode: cloud.pingStabilizerMode,
+        packetLossFixMode: cloud.packetLossFixMode,
+        floatingWidgetEnabled: cloud.floatingWidgetEnabled,
+        scheduleBoost: {
+          enabled: cloud.scheduleBoostEnabled,
+          startHour: cloud.scheduleStartHour,
+          endHour: cloud.scheduleEndHour,
+          profile: prev.scheduleBoost?.profile || 'BATTERY_SAVER',
+        },
+      }));
+      if (cloud.selectedRegionId) {
+        setSelectedRegionId(cloud.selectedRegionId);
+      }
+      if (cloud.favoritePackages?.length) {
+        setFavoriteGamePackages(cloud.favoritePackages);
+        try {
+          localStorage.setItem('fps_booster_favorite_games_v1', JSON.stringify(cloud.favoritePackages));
+        } catch {}
+      }
+      if (cloud.blockedPackages?.length) {
+        const blockedSet = new Set(cloud.blockedPackages);
+        setAppsList((prev) => prev.map((a) => ({ ...a, isBlocked: blockedSet.has(a.packageName) })));
+      }
+      if (cloud.perGameOverrides) {
+        setPerGameProfiles((prev) => {
+          const next = { ...prev };
+          Object.entries(cloud.perGameOverrides).forEach(([pkg, ov]) => {
+            if (next[pkg]) {
+              next[pkg] = { ...next[pkg], targetFps: ov.targetFps, profileMode: ov.profileMode, updatedAt: Date.now() };
+            }
+          });
+          return next;
+        });
+      }
+      setCloudSettingsStatus({ lastSavedAt: cloud.updatedAt, isSyncing: false });
+      setSnackBarMessage('Cloud Settings Restored Successfully!');
+      addLog('Cloud Save Settings restored from Firestore.');
+      return true;
+    } catch {
+      setCloudSettingsStatus((prev) => ({ ...prev, isSyncing: false }));
+      return false;
+    }
+  }, [userId]);
+
+  const runRamCleanerPro = useCallback(async (): Promise<{ freedMb: number; trimmedCount: number }> => {
+    haptics.impactMedium();
+    sound.playBoost();
+    const curFw = firewallStateRef.current;
+    const safeBlocked = filterSafeBlockedPackages(appsListRef.current, curFw.protectedGamePkg);
+    const [trimRes] = await Promise.all([
+      trimNativeBackgroundMemory(safeBlocked, curFw.protectedGamePkg),
+      clearAppTempCache().catch(() => ({ freedKb: 0 })),
+      updateRealStats().catch(() => {}),
+    ]);
+    const freedMb = trimRes.freedMb || 0;
+    const trimmedCount = trimRes.trimmedCount || 0;
+    setState((prev) => ({ ...prev, lastRamFreedMb: freedMb }));
+    awardBoostProgress(15, 10, 0, 0);
+    setSnackBarMessage(
+      freedMb > 0
+        ? `RAM Cleaner Pro: Freed ${freedMb} MB (${trimmedCount} BG tasks trimmed)`
+        : `RAM Cleaner Pro: Memory refreshed (${trimmedCount} cached tasks trimmed)`
+    );
+    addLog(`RAM Cleaner Pro: Freed ${freedMb} MB · Trimmed ${trimmedCount} BG processes.`);
+    return { freedMb, trimmedCount };
+  }, [awardBoostProgress]);
+
+  const runAiAutoTuneAll = useCallback((): number => {
+    haptics.success();
+    sound.playBoost();
+    const maxHz = latestStateRef.current.maxHardwareHz || 120;
+    const ramGb = latestStateRef.current.totalRamGb || 6;
+    let tunedCount = 0;
+    setPerGameProfiles((prev) => {
+      const next = { ...prev };
+      for (const g of gamesListRef.current) {
+        const ai = analyzeGameWithAi(g, maxHz, ramGb);
+        next[g.packageName] = {
+          ...(next[g.packageName] || getSmartDefaultGameProfile(g)),
+          gamePackage: g.packageName,
+          targetFps: ai.recommendedFps,
+          profileMode: ai.recommendedProfile,
+          firewallPreset: 'esports_strict',
+          updatedAt: Date.now(),
+        };
+        tunedCount += 1;
+      }
+      return next;
+    });
+    awardBoostProgress(20, 10, 0, 0);
+    setSnackBarMessage(`AI Game Detector tuned ${tunedCount} games for ${maxHz}Hz!`);
+    addLog(`AI Game Detector: Auto-tuned ${tunedCount} installed games.`);
+    return tunedCount;
+  }, [awardBoostProgress]);
+
+  const toggleVoiceChatClearMode = useCallback(async () => {
+    const next = !Boolean(latestStateRef.current.voiceChatClearMode);
+    haptics.selection();
+    sound.playToggle(next);
+    setState((prev) => ({ ...prev, voiceChatClearMode: next }));
+    await setNativeVoiceChatClearMode(next).catch(() => {});
+    setSnackBarMessage(next ? 'Voice Chat Clear Mode ON (AEC + Noise Cut)' : 'Voice Chat Clear Mode OFF');
+    addLog(next ? 'Voice Chat Clear Mode engaged (MODE_IN_COMMUNICATION + NS).' : 'Voice Chat Clear Mode restored to normal.');
+  }, []);
+
+  const updateScheduleBoost = useCallback((patch: Partial<ScheduleBoostConfig>) => {
+    haptics.selection();
+    sound.playClick();
+    setState((prev) => ({
+      ...prev,
+      scheduleBoost: {
+        enabled: prev.scheduleBoost?.enabled ?? false,
+        startHour: prev.scheduleBoost?.startHour ?? 22,
+        endHour: prev.scheduleBoost?.endHour ?? 6,
+        profile: prev.scheduleBoost?.profile ?? 'BATTERY_SAVER',
+        ...patch,
+      },
+    }));
+  }, []);
+
   // Rewarded Ad Completion Handler: sets expiration timestamp AND immediately starts Boost ON
   const grantAdBoostTime = (durationMinutes: number, adsWatched: number = 1, label?: string) => {
     const now = Date.now();
@@ -1764,13 +2499,14 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return nextState;
     });
 
+    awardBoostProgress(15 * adsWatched, 10 * adsWatched, 0, durationMinutes);
     const displayLabel = label || `+${durationMinutes} Min Boost`;
     setSnackBarMessage(`Unlocked ${displayLabel}! Starting Boost ON...`);
     addLog(`Rewarded Ad (${adsWatched} ad): Boost countdown set to ${durationMinutes} Min — auto-starting Boost ON.`);
 
     setTimeout(() => {
       if (!latestStateRef.current.isBoosting) {
-        executeAtomicBoostStartRef.current(undefined, true).catch(() => {});
+        executeAtomicBoostStartRef.current(undefined).catch(() => {});
       }
     }, 60);
   };
@@ -1922,34 +2658,60 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!isNativeAndroidRuntime()) return;
 
     const applyNativeStatus = (status: NativeVpnStatusPayload) => {
-      setFirewallState(prev => ({
-        ...prev,
-        isNativeAndroid: true,
-        hasVpnPermission: status.permissionGranted,
-        notificationPermissionGranted: status.notificationPermissionGranted ?? prev.notificationPermissionGranted,
-        enabled: status.isVpnRunning || Boolean(status.persistentServiceRunning),
-        persistentServiceRunning: Boolean(status.persistentServiceRunning),
-        wakeLockActive: Boolean(status.wakeLockActive),
-        heartbeatCount: status.heartbeatCount ?? prev.heartbeatCount ?? 0,
-        lastHeartbeatAt: status.lastHeartbeatAt ?? prev.lastHeartbeatAt ?? 0,
-        connectionState: status.connectionState || (status.isVpnRunning ? 'CONNECTED' : 'READY'),
-        activeTransport: status.activeTransport || prev.activeTransport,
-        reconnectCount: status.reconnectCount ?? prev.reconnectCount,
-        lastFailureReason: status.lastFailureReason ?? prev.lastFailureReason,
-        conflictDetected: Boolean(status.conflictDetected),
-        uptimeSec: status.uptimeSec ?? prev.uptimeSec,
-        vpnLayer: status.vpnLayer ?? prev.vpnLayer ?? 1,
-        firewallLayer: status.firewallLayer ?? prev.firewallLayer ?? 1,
-        layerStatusNote: status.layerStatusNote ?? prev.layerStatusNote,
-        dnsFilterEnabled: status.dnsFilterEnabled ?? prev.dnsFilterEnabled,
-        blockedBytesTotal: status.blockedBytes || 0,
-        blockedPacketsCount: status.blockedPackets || 0,
-        blockedTcpPackets: status.blockedTcpPackets ?? prev.blockedTcpPackets,
-        blockedUdpPackets: status.blockedUdpPackets ?? prev.blockedUdpPackets,
-        blockedDnsQueries: status.blockedDnsQueries ?? prev.blockedDnsQueries,
-        blockedIpv4Packets: status.blockedIpv4Packets ?? prev.blockedIpv4Packets,
-        blockedIpv6Packets: status.blockedIpv6Packets ?? prev.blockedIpv6Packets,
-      }));
+      const nextEnabled = status.isVpnRunning || Boolean(status.persistentServiceRunning);
+      const nextPersistent = Boolean(status.persistentServiceRunning);
+      const nextWake = Boolean(status.wakeLockActive);
+      const nextVpnLayer = status.vpnLayer ?? 1;
+      const nextFwLayer = status.firewallLayer ?? 1;
+      const nextConnState = status.connectionState || (status.isVpnRunning ? 'CONNECTED' : 'READY');
+      const nextBytes = status.blockedBytes || 0;
+      const nextPackets = status.blockedPackets || 0;
+
+      setFirewallState(prev => {
+        if (
+          prev.enabled === nextEnabled &&
+          prev.persistentServiceRunning === nextPersistent &&
+          prev.wakeLockActive === nextWake &&
+          prev.vpnLayer === nextVpnLayer &&
+          prev.firewallLayer === nextFwLayer &&
+          prev.connectionState === nextConnState &&
+          prev.blockedBytesTotal === nextBytes &&
+          prev.blockedPacketsCount === nextPackets &&
+          prev.hasVpnPermission === status.permissionGranted &&
+          prev.conflictDetected === Boolean(status.conflictDetected) &&
+          prev.uptimeSec === (status.uptimeSec ?? prev.uptimeSec)
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          isNativeAndroid: true,
+          hasVpnPermission: status.permissionGranted,
+          notificationPermissionGranted: status.notificationPermissionGranted ?? prev.notificationPermissionGranted,
+          enabled: nextEnabled,
+          persistentServiceRunning: nextPersistent,
+          wakeLockActive: nextWake,
+          heartbeatCount: status.heartbeatCount ?? prev.heartbeatCount ?? 0,
+          lastHeartbeatAt: status.lastHeartbeatAt ?? prev.lastHeartbeatAt ?? 0,
+          connectionState: nextConnState,
+          activeTransport: status.activeTransport || prev.activeTransport,
+          reconnectCount: status.reconnectCount ?? prev.reconnectCount,
+          lastFailureReason: status.lastFailureReason ?? prev.lastFailureReason,
+          conflictDetected: Boolean(status.conflictDetected),
+          uptimeSec: status.uptimeSec ?? prev.uptimeSec,
+          vpnLayer: nextVpnLayer,
+          firewallLayer: nextFwLayer,
+          layerStatusNote: status.layerStatusNote ?? `Smart Mode · Layer #${nextVpnLayer}/10`,
+          dnsFilterEnabled: status.dnsFilterEnabled ?? prev.dnsFilterEnabled,
+          blockedBytesTotal: nextBytes,
+          blockedPacketsCount: nextPackets,
+          blockedTcpPackets: status.blockedTcpPackets ?? prev.blockedTcpPackets,
+          blockedUdpPackets: status.blockedUdpPackets ?? prev.blockedUdpPackets,
+          blockedDnsQueries: status.blockedDnsQueries ?? prev.blockedDnsQueries,
+          blockedIpv4Packets: status.blockedIpv4Packets ?? prev.blockedIpv4Packets,
+          blockedIpv6Packets: status.blockedIpv6Packets ?? prev.blockedIpv6Packets,
+        };
+      });
 
       if (status.eventMessage && status.eventType !== 'heartbeat') {
         const sev =
@@ -2000,8 +2762,10 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   }, [addRecoveryLog, firewallState.enabled, state.isBoosting, state.batterySaverMode, currentScreen]);
 
-  // 2-Second Active Boost Watchdog: continuously checks VPN layer, Firewall layer, blocking rules & ping route
+  // 2-Second Active Boost Watchdog: Strict Sequential Layer escalation (1 -> 2 -> ... -> 10)
+  // Layer 1 runs pre-loaded; Layers 2-10 trigger sequentially ONLY when previous layer's output is insufficient for current game load.
   const lastWatchdogProbeMsRef = useRef<number>(0);
+  const lastLayerEscalationRef = useRef<number>(0);
   useEffect(() => {
     if (!state.isBoosting) return;
 
@@ -2009,42 +2773,95 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (typeof document !== 'undefined' && document.hidden) return;
       if (boostTransitionLockRef.current) return;
 
-      const curFirewall = firewallState;
+      const curState = latestStateRef.current;
+      const curFirewall = firewallStateRef.current;
+      const curApps = appsListRef.current;
+      const curDiag = networkDiagnosticsRef.current;
       const now = Date.now();
+      const currentLayer = Math.min(10, Math.max(1, curFirewall.vpnLayer || 1));
 
-      // 1) Verify firewall/VPN layer liveness every 2 seconds and escalate to backup layer (1..1000) if dropped
-      const shouldRecoverVpn =
-        isNativeAndroidRuntime()
-          ? curFirewall.hasVpnPermission && !curFirewall.conflictDetected && (!curFirewall.enabled || !curFirewall.persistentServiceRunning)
-          : !curFirewall.enabled;
+      if (currentLayer >= 10) {
+        if (
+          curDiag.autoOptimizeEnabled !== false &&
+          curDiag.pingMs > 45 &&
+          now - lastWatchdogProbeMsRef.current > 10000
+        ) {
+          lastWatchdogProbeMsRef.current = now;
+          runPingProbeInternal(true).catch(() => {});
+        }
+        return;
+      }
 
-      if (shouldRecoverVpn) {
-        const nextVpnLayer = ((curFirewall.vpnLayer || 1) % 1000) + 1;
-        const nextFwLayer = ((curFirewall.firewallLayer || 1) % 1000) + 1;
-        const safeBlocked = filterSafeBlockedPackages(appsList, curFirewall.protectedGamePkg);
+      const targetFps = resolveNumericFps(curState.activeFps, curState.maxHardwareHz);
+      const shouldRecoverVpn = isNativeAndroidRuntime()
+        ? curFirewall.hasVpnPermission &&
+          !curFirewall.conflictDetected &&
+          (!curFirewall.enabled || !curFirewall.persistentServiceRunning)
+        : !curFirewall.enabled;
+
+      const networkDeficit =
+        curState.packetLossFixMode !== false &&
+        (curDiag.packetLossPercent >= 10 ||
+          (curDiag.pingMs === 0 && curState.isOnline !== false) ||
+          curDiag.pingMs > 85 ||
+          curDiag.jitterMs >= 20);
+
+      const loadDeficit =
+        (curState.currentFps > 0 && curState.currentFps < targetFps * 0.78) ||
+        curState.ramUsagePercent >= 82;
+
+      const cooldownOk = now - lastLayerEscalationRef.current > 8000;
+
+      if (shouldRecoverVpn || (cooldownOk && (networkDeficit || loadDeficit))) {
+        lastLayerEscalationRef.current = now;
+        const nextVpnLayer = Math.min(10, currentLayer + 1);
+        const nextFwLayer = Math.min(10, (curFirewall.firewallLayer || currentLayer) + 1);
+        const safeBlocked = filterSafeBlockedPackages(curApps, curFirewall.protectedGamePkg);
+
+        const reason = shouldRecoverVpn
+          ? `Layer #${currentLayer} tunnel dropped`
+          : networkDeficit
+          ? `Ping ${curDiag.pingMs}ms / Loss ${curDiag.packetLossPercent}%`
+          : `Load ${curState.currentFps}/${targetFps} FPS · RAM ${curState.ramUsagePercent}%`;
+
         setFirewallState((prev) => ({
           ...prev,
           enabled: true,
           vpnLayer: nextVpnLayer,
           firewallLayer: nextFwLayer,
-          connectionState: isNativeAndroidRuntime() ? 'RECONNECTING' : 'CONNECTED',
-          layerStatusNote: `Backup VPN L#${nextVpnLayer}/1000 · FW L#${nextFwLayer}/1000`,
+          connectionState: shouldRecoverVpn && isNativeAndroidRuntime() ? 'RECONNECTING' : 'CONNECTED',
+          layerStatusNote: `Sequential Layer #${nextVpnLayer}/10 · ${reason}`,
         }));
-        if (isNativeAndroidRuntime()) {
-          syncFirewallRulesToNative(
-            true,
-            safeBlocked,
-            curFirewall.protectedGamePkg,
-            appsList,
-            curFirewall.blockAllNonSelected !== false
-          ).catch(() => {});
-        }
-        addRecoveryLog('vpn', 'warning', `2s Watchdog escalated to VPN Layer #${nextVpnLayer}/1000 · FW Layer #${nextFwLayer}/1000`);
-      }
 
-      // 2) Ensure network route stability stays checked without spamming probes
-      const curDiag = networkDiagnosticsRef.current;
-      if (
+        if (isNativeAndroidRuntime()) {
+          if (shouldRecoverVpn) {
+            syncFirewallRulesToNative(
+              true,
+              safeBlocked,
+              curFirewall.protectedGamePkg,
+              curApps,
+              curFirewall.blockAllNonSelected !== false
+            ).catch(() => {});
+          }
+          escalateNativeFirewallLayer(reason, shouldRecoverVpn).catch(() => {});
+        }
+
+        // Targeted remediation for the newly engaged sequential layer
+        if (loadDeficit) {
+          trimNativeBackgroundMemory(safeBlocked, curFirewall.protectedGamePkg, true).catch(() => {});
+          engageNativeProfile(curState.activeProfile, targetFps, curFirewall.protectedGamePkg, true).catch(() => {});
+        }
+        if (networkDeficit) {
+          lastWatchdogProbeMsRef.current = now;
+          runPingProbeInternal(true).catch(() => {});
+        }
+
+        addRecoveryLog(
+          'vpn',
+          'warning',
+          `Layer #${currentLayer} insufficient (${reason}) — Sequential Layer #${nextVpnLayer}/10 engaged`
+        );
+      } else if (
         curDiag.autoOptimizeEnabled !== false &&
         curDiag.pingMs > 45 &&
         now - lastWatchdogProbeMsRef.current > 10000
@@ -2056,20 +2873,7 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const iv = setInterval(runTwoSecondWatchdog, 2000);
     return () => clearInterval(iv);
-  }, [
-    state.isBoosting,
-    firewallState.enabled,
-    firewallState.hasVpnPermission,
-    firewallState.conflictDetected,
-    firewallState.persistentServiceRunning,
-    firewallState.vpnLayer,
-    firewallState.firewallLayer,
-    firewallState.protectedGamePkg,
-    firewallState.blockAllNonSelected,
-    appsList,
-    addRecoveryLog,
-    runPingProbeInternal,
-  ]);
+  }, [state.isBoosting, addRecoveryLog, runPingProbeInternal]);
 
   // Append live FPS sample into 30-minute D3 history buffer (throttled localStorage writes)
   const latestStateRef = useRef(state);
@@ -2111,9 +2915,12 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
     setSmartSession(prev => {
       if (!prev.isActive) return prev;
+      const lastSample = prev.fpsSamples[prev.fpsSamples.length - 1];
+      const nextPeak = Math.max(prev.peakTempC, cur.temperatureC);
+      if (lastSample === cur.currentFps && nextPeak === prev.peakTempC) return prev;
       return {
         ...prev,
-        peakTempC: Math.max(prev.peakTempC, cur.temperatureC),
+        peakTempC: nextPeak,
         fpsSamples: [...prev.fpsSamples.slice(-119), cur.currentFps],
       };
     });
@@ -2277,7 +3084,7 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const applyOptimizationProfile = async (
     profileId: OptimizationProfileMode,
     gamePkg?: string,
-    options?: { skipFirestoreSync?: boolean; preserveSessionState?: boolean }
+    options?: { skipFirestoreSync?: boolean; preserveSessionState?: boolean; turboStart?: boolean }
   ) => {
     if (!options?.skipFirestoreSync) {
       haptics.impactMedium();
@@ -2303,7 +3110,8 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const nativeRes = await engageNativeProfile(
       profileSpec.id,
       resolveNumericFps(profileSpec.targetFps, state.maxHardwareHz),
-      gamePkg || firewallState.protectedGamePkg
+      gamePkg || firewallState.protectedGamePkg,
+      Boolean(options?.turboStart)
     );
 
     addLog(
@@ -2589,13 +3397,105 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
       preset: blockAll ? 'esports_strict' : 'custom',
       blockAllNonSelected: blockAll,
     }));
-    const updated = appsList.map(app => ({ ...app, isBlocked: blockAll }));
+    const updated = appsList.map(app => ({
+      ...app,
+      isBlocked: app.packageName === firewallState.protectedGamePkg ? false : blockAll,
+    }));
     setAppsList(updated);
     const blockedPkgs = filterSafeBlockedPackages(updated, firewallState.protectedGamePkg);
     if (state.isBoosting && firewallState.enabled) {
       syncFirewallRulesToNative(true, blockedPkgs, firewallState.protectedGamePkg, updated, blockAll);
     }
     addLog(blockAll ? 'Rules: All background apps marked restricted' : 'Rules: All apps allowed');
+  };
+
+  const toggleBlockByPackage = (packageName: string) => {
+    const targetApp = appsList.find((app) => app.packageName === packageName);
+    if (!targetApp) return;
+    haptics.selection();
+    sound.playClick();
+    try {
+      localStorage.setItem('fps_booster_custom_block_rules_v1', '1');
+    } catch {}
+
+    const nextBlocked = !targetApp.isBlocked;
+    let nextProtectedPkg = firewallState.protectedGamePkg;
+    let nextProtectedName = firewallState.protectedGameName;
+
+    // If user explicitly blocks the currently protected game, re-assign protection to next allowed game so firewall honors the rule
+    if (nextBlocked && packageName === firewallState.protectedGamePkg) {
+      const nextAllowedGame = gamesList.find(
+        (g) =>
+          g.packageName !== packageName &&
+          !appsList.find((a) => a.packageName === g.packageName)?.isBlocked
+      );
+      nextProtectedPkg = nextAllowedGame?.packageName || '';
+      nextProtectedName = nextAllowedGame?.name || 'All Games Protection';
+      setSelectedSuperBoostGamePkgState(nextProtectedPkg);
+    }
+
+    setFirewallState((prev) => ({
+      ...prev,
+      preset: 'custom',
+      protectedGamePkg: nextProtectedPkg,
+      protectedGameName: nextProtectedName,
+    }));
+
+    setAppsList((prev) => {
+      const updated = prev.map((app) =>
+        app.packageName === packageName ? { ...app, isBlocked: nextBlocked } : app
+      );
+      const blockedPkgs = filterSafeBlockedPackages(updated, nextProtectedPkg);
+      if (state.isBoosting && firewallState.enabled) {
+        syncFirewallRulesToNative(true, blockedPkgs, nextProtectedPkg, updated);
+      }
+      addLog(
+        nextBlocked
+          ? `Rule: Restricted data for ${targetApp.name}`
+          : `Rule: Allowed & Protected ${targetApp.name}`
+      );
+      return updated;
+    });
+  };
+
+  const toggleAllGamesBlock = (blockAll: boolean) => {
+    haptics.impactMedium();
+    sound.playShield();
+    try {
+      localStorage.setItem('fps_booster_custom_block_rules_v1', '1');
+    } catch {}
+    const updated = appsList.map((app) => {
+      if (!app.isGame && app.category !== 'Games') return app;
+      if (blockAll && app.packageName === firewallState.protectedGamePkg) {
+        return { ...app, isBlocked: false };
+      }
+      return { ...app, isBlocked: blockAll };
+    });
+    setAppsList(updated);
+    setFirewallState((prev) => ({ ...prev, preset: 'custom' }));
+    const blockedPkgs = filterSafeBlockedPackages(updated, firewallState.protectedGamePkg);
+    if (state.isBoosting && firewallState.enabled) {
+      syncFirewallRulesToNative(true, blockedPkgs, firewallState.protectedGamePkg, updated);
+    }
+    setSnackBarMessage(
+      blockAll
+        ? 'Non-Protected Games Blocked • Active Game Allowed'
+        : 'All Installed Games Allowed'
+    );
+  };
+
+  const resetGameBlockRules = () => {
+    haptics.impactLight();
+    sound.playClick();
+    const updated = appsList.map((app) =>
+      app.isGame || app.category === 'Games' ? { ...app, isBlocked: false } : app
+    );
+    setAppsList(updated);
+    if (state.isBoosting && firewallState.enabled) {
+      const blockedPkgs = filterSafeBlockedPackages(updated, firewallState.protectedGamePkg);
+      syncFirewallRulesToNative(true, blockedPkgs, firewallState.protectedGamePkg, updated);
+    }
+    setSnackBarMessage('All Installed Games Reset to ALLOWED');
   };
 
   const resetAppBlockRules = () => {
@@ -2612,7 +3512,7 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
     ]);
     const updated = appsList.map(app => ({
       ...app,
-      isBlocked: defaultBlocked.has(app.packageName),
+      isBlocked: app.isGame || app.category === 'Games' ? false : defaultBlocked.has(app.packageName),
     }));
     setAppsList(updated);
     setFirewallState(prev => ({ ...prev, preset: 'custom' }));
@@ -2730,24 +3630,42 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const updatePerGameProfile = (gamePackage: string, patch: Partial<PerGameProfile>) => {
     sound.playClick();
-    setPerGameProfiles(prev => {
-      const existing: PerGameProfile = prev[gamePackage] || {
-        gamePackage,
-        profileMode: state.activeProfile,
-        targetFps: state.activeFps,
-        resolutionScale: state.resolutionScale,
-        firewallPreset: firewallState.preset,
-        updatedAt: Date.now(),
-      };
-      return {
+    const gameMatch = gamesListRef.current.find(g => g.packageName === gamePackage);
+    const existing: PerGameProfile = perGameProfilesRef.current[gamePackage] || (
+      gameMatch
+        ? getSmartDefaultGameProfile(gameMatch)
+        : {
+            gamePackage,
+            profileMode: state.activeProfile,
+            targetFps: state.activeFps,
+            resolutionScale: state.resolutionScale,
+            firewallPreset: firewallState.preset,
+            updatedAt: Date.now(),
+          }
+    );
+    const updatedProfile: PerGameProfile = {
+      ...existing,
+      ...patch,
+      updatedAt: Date.now(),
+    };
+    setPerGameProfiles(prev => ({
+      ...prev,
+      [gamePackage]: updatedProfile,
+    }));
+    if (gamePackage === selectedSuperBoostGamePkg || gamePackage === firewallState.protectedGamePkg) {
+      setState(prev => ({
         ...prev,
-        [gamePackage]: {
-          ...existing,
-          ...patch,
-          updatedAt: Date.now(),
-        },
-      };
-    });
+        activeFps: updatedProfile.targetFps,
+        activeProfile: updatedProfile.profileMode,
+      }));
+      if (state.isBoosting) {
+        engageNativeProfile(
+          updatedProfile.profileMode,
+          resolveNumericFps(updatedProfile.targetFps, state.maxHardwareHz),
+          gamePackage
+        ).catch(() => {});
+      }
+    }
     setSnackBarMessage('Per-Game Profile Saved');
     addLog(`Saved optimization profile for ${gamePackage}`);
   };
@@ -2884,8 +3802,7 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
     deviceCapabilities.thermalStatus,
   ]);
 
-  // UNIFIED ONE-TAP SUPER BOOST MASTER CONTROLLER (BOOST ON / BOOST OFF)
-  // Atomically coordinates: (1) Game Profile + Gaming Mode, (2) RAM Trim + DND, (3) VpnService Firewall + Blocking Rules, (4) Single Boost Timer + BoostDetails Modal
+  // UNIFIED ONE-TAP TURBO SUPER BOOST MASTER CONTROLLER (<= 2s ON / OFF, Zero Loading Screen)
   const executeAtomicBoostStart = async (explicitGame?: GameItem) => {
     if (
       boostTransitionLockRef.current ||
@@ -2895,10 +3812,18 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return;
     }
 
+    const fallbackGame: GameItem = {
+      id: 'all_games_protection',
+      name: 'All Games Protection',
+      packageName: selectedSuperBoostGamePkg || '',
+      genre: 'All Games',
+      iconColor: '#06b6d4',
+    };
     const gameObj =
       explicitGame ||
       gamesList.find((g) => g.packageName === selectedSuperBoostGamePkg) ||
-      gamesList[0];
+      gamesList[0] ||
+      fallbackGame;
 
     // Prevent duplicate Boost/VPN session if already active
     if (superBoost.status === 'active' || state.isBoosting) {
@@ -2912,37 +3837,48 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     boostTransitionLockRef.current = true;
     try {
-      const advanceStep = (idx: number, label: string, doneList: number[]) => {
-        setSuperBoost((prev) => ({
-          ...prev,
-          status: 'activating',
-          currentStepIndex: idx,
-          currentStepLabel: label,
-          completedSteps: doneList,
-          selectedGamePackage: gameObj.packageName,
-          selectedGameName: gameObj.name,
-          errorMessage: null,
-        }));
-      };
-
       haptics.boostStart();
       sound.playBoost();
-      setSelectedSuperBoostGamePkg(gameObj.packageName);
+
+      // Load remembered Boost Cache settings for instant activation
+      let cachedBoost: {
+        profileMode?: OptimizationProfileMode;
+        targetFps?: FPSMode;
+      } | null = null;
+      try {
+        const rawCache = localStorage.getItem('fps_booster_boost_cache_v1');
+        if (rawCache) {
+          cachedBoost = JSON.parse(rawCache);
+        }
+      } catch {}
+
+      if (gameObj.packageName) {
+        setSelectedSuperBoostGamePkg(gameObj.packageName);
+      }
       setActiveGame(gameObj);
 
-      // Step 1: Select game profile & resolve effective Gaming Mode parameters
-      advanceStep(1, `Applying optimization profile for ${gameObj.name}...`, []);
-      const gameProf = perGameProfiles[gameObj.packageName];
-      const effectiveProfile = state.batterySaverMode
+      const gameProf = gameObj.packageName ? perGameProfiles[gameObj.packageName] : undefined;
+      const effectiveProfile: OptimizationProfileMode = state.batterySaverMode
         ? 'BATTERY_SAVER'
-        : gameProf?.profileMode || state.activeProfile;
-      const effectiveFps = state.batterySaverMode
+        : gameProf?.profileMode || cachedBoost?.profileMode || state.activeProfile;
+      const effectiveFps: FPSMode = state.batterySaverMode
         ? '60'
-        : gameProf?.targetFps || state.activeFps;
+        : gameProf?.targetFps || cachedBoost?.targetFps || state.activeFps;
       const profileSpec =
         OPTIMIZATION_PROFILES.find((p) => p.id === effectiveProfile) || OPTIMIZATION_PROFILES[0];
 
-      await saveFirewallSnapshotInternal();
+      // Persist remembered settings cleanly in cache for subsequent 1-tap starts
+      try {
+        localStorage.setItem(
+          'fps_booster_boost_cache_v1',
+          JSON.stringify({
+            profileMode: effectiveProfile,
+            targetFps: effectiveFps,
+            gamePackage: gameObj.packageName,
+            updatedAt: Date.now(),
+          })
+        );
+      } catch {}
 
       let activeAppsSnapshot = appsList;
       let userCustomizedRules = false;
@@ -2950,65 +3886,73 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         userCustomizedRules = localStorage.getItem('fps_booster_custom_block_rules_v1') === '1';
       } catch {}
 
-      if (gameProf?.firewallPreset === 'social_keep' || firewallState.preset === 'social_keep') {
-        const allowIds = new Set(['WhatsApp', 'Messenger', 'Telegram']);
-        activeAppsSnapshot = appsList.map((app) => ({ ...app, isBlocked: !allowIds.has(app.name) }));
+      if (userCustomizedRules) {
+        activeAppsSnapshot = appsList;
+      } else if (latestStateRef.current.zeroLagMode !== false) {
+        activeAppsSnapshot = appsList.map((app) => ({
+          ...app,
+          isBlocked: !app.isGame && app.category !== 'Games',
+        }));
         setAppsList(activeAppsSnapshot);
-      } else if (!userCustomizedRules || firewallState.preset === 'esports_strict') {
-        // Strict 25-app blocking by default unless user explicitly customized rules
-        activeAppsSnapshot = appsList.map((app) => ({ ...app, isBlocked: true }));
+      } else if (gameProf?.firewallPreset === 'social_keep' || firewallState.preset === 'social_keep') {
+        const allowIds = new Set(['WhatsApp', 'Messenger', 'Telegram']);
+        activeAppsSnapshot = appsList.map((app) => ({
+          ...app,
+          isBlocked: !app.isGame && app.category !== 'Games' && !allowIds.has(app.name),
+        }));
+        setAppsList(activeAppsSnapshot);
+      } else if (firewallState.preset === 'esports_strict') {
+        activeAppsSnapshot = appsList.map((app) => ({
+          ...app,
+          isBlocked: !app.isGame && app.category !== 'Games',
+        }));
         setAppsList(activeAppsSnapshot);
       }
 
       const safeBlockedPkgs = filterSafeBlockedPackages(activeAppsSnapshot, gameObj.packageName);
       const allowedPkgs = filterAllowedPackages(activeAppsSnapshot, gameObj.packageName);
       const useBlockAllMode =
-        gameProf?.firewallPreset === 'esports_strict' ||
-        firewallState.blockAllNonSelected !== false;
+        !userCustomizedRules &&
+        (Boolean(latestStateRef.current.zeroLagMode !== false) ||
+          gameProf?.firewallPreset === 'esports_strict' ||
+          firewallState.blockAllNonSelected !== false);
       const blockedNames = activeAppsSnapshot
         .filter((a) => a.isBlocked && safeBlockedPkgs.includes(a.packageName))
         .map((a) => a.name);
 
-      await applyOptimizationProfile(effectiveProfile, gameObj.packageName, { skipFirestoreSync: true });
-
-      // Step 2: Background RAM trim + DND silencing (native Android when granted)
-      advanceStep(3, `Trimming background processes & enabling Focus DND...`, [1, 2]);
-      const [ramTrimRes, dndRes] = await Promise.all([
-        trimNativeBackgroundMemory(safeBlockedPkgs, gameObj.packageName),
-        setNativeDndMode(true),
-      ]);
-
-      // Step 3: Initiate VpnService Firewall + Background Data Blocking Rules + Fast DNS 1.1.1.1
-      advanceStep(
-        6,
-        `Starting Local VPN Firewall + Fast DNS 1.1.1.1 (${safeBlockedPkgs.length} apps filtered)...`,
-        [1, 2, 3, 4, 5]
-      );
-
-      let vpnReady = true;
-      if (isNativeAndroidRuntime()) {
-        try {
-          await GamingFirewallNative.requestNotificationPermission().catch(() => {});
-          const st = await GamingFirewallNative.getFirewallStatus();
-          if (!st.permissionGranted) {
-            vpnReady = await requestFirewallVpnPermission();
-          }
-        } catch {
-          vpnReady = false;
-        }
-      }
+      // Verify pre-loaded Layer 1 state & signature to bypass redundant re-initialization checks
+      const prestageCheckSig = `${gameObj.packageName}|${useBlockAllMode}|${firewallStateRef.current.dnsFilterEnabled}|${safeBlockedPkgs.join(',')}`;
+      const isLayer1Preloaded =
+        Boolean(firewallStateRef.current.prestagedReady) &&
+        prestagedSignatureRef.current === prestageCheckSig;
 
       const availableSec = latestStateRef.current.boostTimeRemainingSec || 0;
       const sessionSec = availableSec > 0 ? availableSec : 1800;
       const sessionMins = Math.max(1, Math.ceil(sessionSec / 60));
       const startedAt = Date.now();
-      const expiresAtMs = latestStateRef.current.boostExpiresAtMs && latestStateRef.current.boostExpiresAtMs > startedAt
-        ? latestStateRef.current.boostExpiresAtMs
-        : startedAt + sessionSec * 1000;
+      const expiresAtMs =
+        latestStateRef.current.boostExpiresAtMs && latestStateRef.current.boostExpiresAtMs > startedAt
+          ? latestStateRef.current.boostExpiresAtMs
+          : startedAt + sessionSec * 1000;
 
       const vpnTask = async (): Promise<{ ok: boolean; warning: string | null }> => {
         if (!isNativeAndroidRuntime()) {
           return { ok: true, warning: null };
+        }
+        let vpnReady = Boolean(firewallStateRef.current.hasVpnPermission);
+        if (!vpnReady && !isLayer1Preloaded) {
+          try {
+            await GamingFirewallNative.requestNotificationPermission().catch(() => {});
+            const st = await GamingFirewallNative.getFirewallStatus();
+            vpnReady = Boolean(st.permissionGranted);
+            if (!vpnReady) {
+              vpnReady = await requestFirewallVpnPermission();
+            }
+          } catch {
+            vpnReady = false;
+          }
+        } else if (!vpnReady) {
+          vpnReady = await requestFirewallVpnPermission();
         }
         if (!vpnReady) {
           const msg = 'VPN permission not granted — Boost active without VpnService tunnel';
@@ -3021,7 +3965,7 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
           blockAllNonSelected: useBlockAllMode,
           boostExpiresAtMs: expiresAtMs,
           protectedGamePackage: gameObj.packageName,
-          dnsFilter: true,
+          dnsFilter: firewallStateRef.current.dnsFilterEnabled,
         });
         if (fwRes.conflictDetected) {
           const msg = 'Another VPN is active — Local VPN Firewall paused';
@@ -3036,14 +3980,20 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return { ok: Boolean(fwRes.started), warning: null };
       };
 
-      const [vpnOutcome] = await Promise.all([
+      // ONE-TAP PARALLEL BURST: RAM + CPU/GPU (turboStart 120Hz) + DND + Voice + Layer 1 Firewall simultaneously
+      const [, ramTrimRes, dndRes, , vpnOutcome] = await Promise.all([
+        applyOptimizationProfile(effectiveProfile, gameObj.packageName, {
+          skipFirestoreSync: true,
+          turboStart: true,
+        }),
+        trimNativeBackgroundMemory(safeBlockedPkgs, gameObj.packageName, true),
+        setNativeDndMode(true),
+        latestStateRef.current.voiceChatClearMode
+          ? setNativeVoiceChatClearMode(true)
+          : Promise.resolve(false),
         vpnTask(),
-        refreshHardwareTelemetry(),
-        runPingProbe(true),
-        refreshThermalTelemetry(),
       ]);
 
-      // Step 4: Start unified Ad-Unlocked countdown timer & lock game server route
       const vpnStartedOk = vpnOutcome.ok;
       const vpnWarningMsg = vpnOutcome.warning;
       const nextVpnState = vpnStartedOk
@@ -3055,24 +4005,23 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setFirewallState((prev) => ({
         ...prev,
         enabled: vpnStartedOk,
-        vpnLayer: vpnStartedOk ? (prev.vpnLayer || 1) : 1,
-        firewallLayer: vpnStartedOk ? (prev.firewallLayer || 1) : 1,
-        layerStatusNote: vpnStartedOk
-          ? `VPN L#${prev.vpnLayer || 1}/1000 · FW L#${prev.firewallLayer || 1}/1000`
-          : 'Guard Ready',
-        dnsFilterEnabled: true,
+        vpnLayer: 1,
+        firewallLayer: 1,
+        layerStatusNote: vpnStartedOk ? 'Smart Mode · Layer #1/10' : 'Smart Mode Ready',
+        dnsFilterEnabled: prev.dnsFilterEnabled,
         blockAllNonSelected: useBlockAllMode,
         persistentServiceRunning: isNativeAndroidRuntime() ? vpnStartedOk : prev.persistentServiceRunning,
         protectedGamePkg: gameObj.packageName,
         protectedGameName: gameObj.name,
         preset: gameProf?.firewallPreset || prev.preset,
         connectionState: nextVpnState,
+        prestagedReady: true,
       }));
 
       setNetworkDiagnostics((prev) => ({
         ...prev,
         isRouteLocked: true,
-        fastDnsServer: '1.1.1.1 / 1.0.0.1',
+        fastDnsServer: 'Auto (Game Direct)',
       }));
 
       setState((prev) => ({
@@ -3081,12 +4030,15 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         isBoosting: true,
         isVpnActive: vpnStartedOk,
         activeFps: effectiveFps,
+        lastRamFreedMb: ramTrimRes.freedMb,
         resolutionScale: gameProf?.resolutionScale || prev.resolutionScale,
         boostExpiresAtMs: expiresAtMs,
         activeSessionStartedAtMs: startedAt,
         boostTimeRemainingSec: sessionSec,
         boostDurationTotalSec: Math.max(prev.boostDurationTotalSec || 0, sessionSec),
       }));
+
+      awardBoostProgress(25, 15, 1, 0);
 
       setSmartSession({
         isActive: true,
@@ -3113,7 +4065,7 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         persistentServiceActive: isNativeAndroidRuntime() ? vpnStartedOk : true,
         blockedAppsCount: safeBlockedPkgs.length,
         blockedAppNames: blockedNames,
-        dnsFilterEnabled: true,
+        dnsFilterEnabled: firewallStateRef.current.dnsFilterEnabled,
         dndActive: Boolean(dndRes.applied),
         gamingModeActive: true,
         ramFreedMb: ramTrimRes.freedMb,
@@ -3123,7 +4075,6 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         startedAt,
       };
       setBoostDetailsSummary(summary);
-      setIsBoostDetailsOpen(true);
 
       const completed = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
       setSuperBoost({
@@ -3132,8 +4083,8 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         currentStepLabel:
           vpnWarningMsg ||
           (isNativeAndroidRuntime()
-            ? `BOOST ON · Android VpnService Filtering ${safeBlockedPkgs.length} Apps`
-            : `BOOST ON · Local Filter Engine (${safeBlockedPkgs.length} Apps Restricted)`),
+            ? `BOOST ON · Smart Mode Layer 1/10 (${safeBlockedPkgs.length} BG Filtered)`
+            : `BOOST ON · Smart Mode Filter (${safeBlockedPkgs.length} BG Restricted)`),
         completedSteps: completed,
         startedAt,
         selectedGamePackage: gameObj.packageName,
@@ -3144,23 +4095,30 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
       addRecoveryLog(
         'session',
         vpnWarningMsg ? 'warning' : 'info',
-        `Boost ON for ${gameObj.name} (${effectiveFps} FPS, ${safeBlockedPkgs.length} apps filtered, DNS 1.1.1.1)`
+        `Boost ON for ${gameObj.name} (${effectiveFps} FPS, Smart Mode Layer 1/10, Game Direct DNS)`
       );
-      addLog(`BOOST ON: ${gameObj.name} protected • ${safeBlockedPkgs.length} BG apps filtered • Route Locked.`);
+      addLog(`BOOST ON: ${gameObj.name} protected • ${safeBlockedPkgs.length} BG apps filtered • Game Direct DNS.`);
       setSnackBarMessage(
         vpnWarningMsg
           ? `${gameObj.name} Boosted (VPN Warning)`
           : `BOOST ON • ${gameObj.name} Protected!`
       );
+
+      // Offload slow telemetry probes, snapshot saves & cloud sync off the 2s critical path
+      saveFirewallSnapshotInternal().catch(() => {});
+      clearAppTempCache().catch(() => {});
+      refreshHardwareTelemetry().catch(() => {});
+      runPingProbe(true).catch(() => {});
+      refreshThermalTelemetry().catch(() => {});
       syncUserToFirestore({
         userId,
-        name: auth.currentUser?.displayName || 'Gamer',
+        name: userProfileRef.current.displayName || auth.currentUser?.displayName || 'Pro Gamer',
         isPro: false,
         proExpiry: null,
         activeFps: mapFpsForFirestore(effectiveFps, state.maxHardwareHz),
         activeProfile: effectiveProfile,
         totalBoostTime: (state.boostDurationTotalSec || 0) + sessionSec,
-      });
+      }).catch(() => {});
     } finally {
       boostTransitionLockRef.current = false;
     }
@@ -3229,7 +4187,7 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         heartbeatCount: 0,
         vpnLayer: 1,
         firewallLayer: 1,
-        layerStatusNote: 'Dual-Stack Guard Ready',
+        layerStatusNote: 'Smart Mode · Layer #1/10 Ready',
         connectionState: 'READY',
         uptimeSec: 0,
         previousSnapshotEnabled: false,
@@ -3248,6 +4206,7 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         activeSessionStartedAtMs: null,
         boostTimeRemainingSec: 0,
       }));
+      saveUserLeaderboardProfile(userProfileRef.current).catch(() => {});
       setSuperBoost({
         status: 'idle',
         currentStepIndex: 0,
@@ -3256,7 +4215,7 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         startedAt: null,
         selectedGamePackage: selectedSuperBoostGamePkg,
         selectedGameName:
-          gamesList.find((g) => g.packageName === selectedSuperBoostGamePkg)?.name || 'PUBG Mobile',
+          gamesList.find((g) => g.packageName === selectedSuperBoostGamePkg)?.name || 'All Games Protection',
         errorMessage: null,
       });
       addRecoveryLog('session', 'info', 'Boost OFF: VPN Firewall stopped & normal networking restored.');
@@ -3309,10 +4268,18 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return;
     }
 
+    const fallbackGame: GameItem = {
+      id: 'all_games_protection',
+      name: 'All Games Protection',
+      packageName: selectedSuperBoostGamePkg || '',
+      genre: 'All Games',
+      iconColor: '#06b6d4',
+    };
     const gameObj =
       explicitGame ||
       gamesList.find((g) => g.packageName === selectedSuperBoostGamePkg) ||
-      gamesList[0];
+      gamesList[0] ||
+      fallbackGame;
 
     let isOnboarded = false;
     try {
@@ -3530,20 +4497,6 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     setSnackBarMessage(`${game.name} Selected for Boost`);
     addLog(`Target game selected: ${game.name}`);
-  };
-
-  const installGameFromStore = async (game: GameItem) => {
-    haptics.impactLight();
-    sound.playClick();
-    setSelectedSuperBoostGamePkg(game.packageName);
-    setFirewallState(prev => ({
-      ...prev,
-      protectedGamePkg: game.packageName,
-      protectedGameName: game.name,
-    }));
-    await openGameStorePage(game.packageName);
-    setSnackBarMessage(`Opening Play Store for ${game.name}...`);
-    addLog(`Opened store page for catalog game: ${game.name} (${game.packageName})`);
   };
 
   const stopGamingMode = async () => {
@@ -3804,8 +4757,14 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         toggleFavoriteGame,
         markGamePlayed,
         launchSelectedGame,
-        installGameFromStore,
         resetAppBlockRules,
+        toggleBlockByPackage,
+        toggleAllGamesBlock,
+        resetGameBlockRules,
+        appVersion: APP_VERSION,
+        perGamePingMs,
+        getGamePingMs,
+        getGameProfile,
         serverRegions,
         selectedRegionId,
         activeRegion,
@@ -3883,6 +4842,22 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         sendMoneyFromWallet,
         activateProForTest,
         setLanguage,
+        userProfile,
+        leaderboard,
+        isLoadingLeaderboard,
+        refreshLeaderboard,
+        updateUserProfile,
+        uploadUserAvatar,
+        linkGoogleProfileAccount,
+        unlinkGoogleAccount,
+        awardBoostProgress,
+        cloudSettingsStatus,
+        saveSettingsToCloud,
+        restoreSettingsFromCloud,
+        runRamCleanerPro,
+        runAiAutoTuneAll,
+        toggleVoiceChatClearMode,
+        updateScheduleBoost,
       }}
     >
       {children}

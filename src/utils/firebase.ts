@@ -17,6 +17,8 @@ import {
   updateDoc,
   query,
   where,
+  orderBy,
+  limit,
   getDocFromServer
 } from 'firebase/firestore';
 import {
@@ -33,7 +35,11 @@ import {
   OptimizationProfileMode,
   CrashDiagnosticItem,
   PerformanceReportItem,
-  DeviceCapabilitiesState
+  DeviceCapabilitiesState,
+  LeaderboardEntry,
+  CloudSavedSettingsPayload,
+  BoosterRankTier,
+  FPSMode
 } from '../types.ts';
 
 // Initialize Firebase App
@@ -431,7 +437,7 @@ export async function syncDeviceCompatibilityToFirestore(
       ref,
       {
         deviceId: safeId,
-        deviceName: (caps.deviceModel || 'Web Preview Browser').slice(0, 128),
+        deviceName: (caps.deviceModel || 'Standard Client Device').slice(0, 128),
         maxSupportedHz: Math.min(240, Math.max(30, Math.round(caps.maxRefreshHz || 60))),
         totalRamGb: Math.max(1, Math.min(128, Number(totalRamGb.toFixed(1)))),
         adpfSupported: caps.adpfSupported,
@@ -530,4 +536,210 @@ export async function fetchUserPerformanceReports(userId: string): Promise<Perfo
     handleFirestoreError(e, OperationType.LIST, path, true);
     return [];
   }
+}
+
+const VALID_RANKS = new Set<BoosterRankTier>([
+  'Rookie', 'Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond', 'Heroic', 'Grandmaster', 'Apex Legend',
+]);
+
+// 11. Public Leaderboard Sync (/leaderboard/{userId}) — Zero PII
+export async function saveUserLeaderboardProfile(entry: LeaderboardEntry): Promise<boolean> {
+  if (!auth.currentUser || auth.currentUser.uid !== entry.userId) {
+    return false;
+  }
+  const safeId = auth.currentUser.uid;
+  const path = `leaderboard/${safeId}`;
+  try {
+    const safeRank: BoosterRankTier = VALID_RANKS.has(entry.rank) ? entry.rank : 'Rookie';
+    await setDoc(doc(db, 'leaderboard', safeId), {
+      userId: safeId,
+      displayName: (entry.displayName || 'Pro Gamer').trim().slice(0, 48) || 'Pro Gamer',
+      photoUrl: (entry.photoUrl || '/assets/anime_hero.png').slice(0, 200000),
+      level: Math.max(1, Math.min(999, Math.round(entry.level || 1))),
+      xp: Math.max(0, Math.min(100000000, Math.round(entry.xp || 0))),
+      rank: safeRank,
+      coins: Math.max(0, Math.min(100000000, Math.round(entry.coins || 0))),
+      totalBoosts: Math.max(0, Math.min(1000000, Math.round(entry.totalBoosts || 0))),
+      totalBoostMinutes: Math.max(0, Math.min(10000000, Math.round(entry.totalBoostMinutes || 0))),
+      favoriteGame: (entry.favoriteGame || 'All Games').slice(0, 64),
+      updatedAt: Date.now(),
+    });
+    return true;
+  } catch (e) {
+    handleFirestoreError(e, OperationType.WRITE, path, true);
+    return false;
+  }
+}
+
+export async function fetchGlobalLeaderboard(maxRows: number = 25): Promise<LeaderboardEntry[]> {
+  if (!auth.currentUser) return [];
+  const path = 'leaderboard';
+  try {
+    const q = query(
+      collection(db, 'leaderboard'),
+      orderBy('xp', 'desc'),
+      limit(Math.max(1, Math.min(50, maxRows)))
+    );
+    const snap = await getDocs(q);
+    const list: LeaderboardEntry[] = [];
+    snap.forEach((docSnap) => {
+      const d = docSnap.data();
+      if (d && typeof d.userId === 'string') {
+        list.push({
+          userId: d.userId,
+          displayName: String(d.displayName || 'Pro Gamer').slice(0, 48),
+          photoUrl: String(d.photoUrl || '/assets/anime_hero.png'),
+          level: Number(d.level || 1),
+          xp: Number(d.xp || 0),
+          rank: VALID_RANKS.has(d.rank) ? d.rank : 'Rookie',
+          coins: Number(d.coins || 0),
+          totalBoosts: Number(d.totalBoosts || 0),
+          totalBoostMinutes: Number(d.totalBoostMinutes || 0),
+          favoriteGame: String(d.favoriteGame || 'All Games'),
+          updatedAt: Number(d.updatedAt || Date.now()),
+        });
+      }
+    });
+    return list;
+  } catch (e) {
+    handleFirestoreError(e, OperationType.LIST, path, true);
+    return [];
+  }
+}
+
+// 12. Cloud Save Settings (/cloudSettings/{userId}) — Owner-only cross-device restore
+export async function saveCloudUserSettings(payload: CloudSavedSettingsPayload): Promise<boolean> {
+  if (!auth.currentUser || auth.currentUser.uid !== payload.userId) {
+    return false;
+  }
+  const uid = auth.currentUser.uid;
+  const path = `cloudSettings/${uid}`;
+  try {
+    const cleanOverrides: Record<string, { targetFps: FPSMode; profileMode: OptimizationProfileMode }> = {};
+    const entries = Object.entries(payload.perGameOverrides || {}).slice(0, 40);
+    for (const [pkg, val] of entries) {
+      if (pkg && val) {
+        cleanOverrides[pkg.slice(0, 96)] = {
+          targetFps: val.targetFps || '90',
+          profileMode: val.profileMode || 'SMART_BOOST',
+        };
+      }
+    }
+
+    await setDoc(doc(db, 'cloudSettings', uid), {
+      userId: uid,
+      activeFps: payload.activeFps || '90',
+      activeProfile: payload.activeProfile || 'SMART_BOOST',
+      resolutionScale: payload.resolutionScale || 'native',
+      graphicsOptimized: Boolean(payload.graphicsOptimized),
+      performanceMode: Boolean(payload.performanceMode),
+      reduceLag: Boolean(payload.reduceLag),
+      improveRendering: Boolean(payload.improveRendering),
+      antiAliasing: Boolean(payload.antiAliasing),
+      autoBoostOnGameLaunch: Boolean(payload.autoBoostOnGameLaunch),
+      deepRamClean: Boolean(payload.deepRamClean),
+      networkOptimizer: Boolean(payload.networkOptimizer),
+      batterySaverMode: Boolean(payload.batterySaverMode),
+      zeroLagMode: Boolean(payload.zeroLagMode),
+      cpuTurboMode: Boolean(payload.cpuTurboMode),
+      gpuBoostMode: Boolean(payload.gpuBoostMode),
+      voiceChatClearMode: Boolean(payload.voiceChatClearMode),
+      pingStabilizerMode: Boolean(payload.pingStabilizerMode),
+      packetLossFixMode: Boolean(payload.packetLossFixMode),
+      floatingWidgetEnabled: Boolean(payload.floatingWidgetEnabled),
+      scheduleBoostEnabled: Boolean(payload.scheduleBoostEnabled),
+      scheduleStartHour: Math.max(0, Math.min(23, Math.round(payload.scheduleStartHour ?? 22))),
+      scheduleEndHour: Math.max(0, Math.min(23, Math.round(payload.scheduleEndHour ?? 6))),
+      selectedRegionId: (payload.selectedRegionId || 'singapore').slice(0, 48),
+      blockedPackages: (payload.blockedPackages || []).filter((s) => typeof s === 'string').slice(0, 150),
+      favoritePackages: (payload.favoritePackages || []).filter((s) => typeof s === 'string').slice(0, 50),
+      perGameOverrides: cleanOverrides,
+      updatedAt: Date.now(),
+    });
+    return true;
+  } catch (e) {
+    handleFirestoreError(e, OperationType.WRITE, path, true);
+    return false;
+  }
+}
+
+export async function fetchCloudUserSettings(userId: string): Promise<CloudSavedSettingsPayload | null> {
+  if (!auth.currentUser || auth.currentUser.uid !== userId) {
+    return null;
+  }
+  const path = `cloudSettings/${userId}`;
+  try {
+    const snap = await getDocFromServer(doc(db, 'cloudSettings', userId));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      userId: d.userId || userId,
+      activeFps: (d.activeFps as FPSMode) || '90',
+      activeProfile: (d.activeProfile as OptimizationProfileMode) || 'SMART_BOOST',
+      resolutionScale: d.resolutionScale || 'native',
+      graphicsOptimized: d.graphicsOptimized !== false,
+      performanceMode: d.performanceMode !== false,
+      reduceLag: d.reduceLag !== false,
+      improveRendering: d.improveRendering !== false,
+      antiAliasing: Boolean(d.antiAliasing),
+      autoBoostOnGameLaunch: Boolean(d.autoBoostOnGameLaunch),
+      deepRamClean: d.deepRamClean !== false,
+      networkOptimizer: d.networkOptimizer !== false,
+      batterySaverMode: Boolean(d.batterySaverMode),
+      zeroLagMode: d.zeroLagMode !== false,
+      cpuTurboMode: d.cpuTurboMode !== false,
+      gpuBoostMode: d.gpuBoostMode !== false,
+      voiceChatClearMode: Boolean(d.voiceChatClearMode),
+      pingStabilizerMode: d.pingStabilizerMode !== false,
+      packetLossFixMode: d.packetLossFixMode !== false,
+      floatingWidgetEnabled: Boolean(d.floatingWidgetEnabled),
+      scheduleBoostEnabled: Boolean(d.scheduleBoostEnabled),
+      scheduleStartHour: Number(d.scheduleStartHour ?? 22),
+      scheduleEndHour: Number(d.scheduleEndHour ?? 6),
+      selectedRegionId: String(d.selectedRegionId || 'singapore'),
+      blockedPackages: Array.isArray(d.blockedPackages) ? d.blockedPackages : [],
+      favoritePackages: Array.isArray(d.favoritePackages) ? d.favoritePackages : [],
+      perGameOverrides: (d.perGameOverrides && typeof d.perGameOverrides === 'object') ? d.perGameOverrides : {},
+      updatedAt: Number(d.updatedAt || Date.now()),
+    };
+  } catch (e) {
+    handleFirestoreError(e, OperationType.GET, path, true);
+    return null;
+  }
+}
+
+export async function compressProfilePhotoFile(file: File): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      try {
+        const size = 160;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          resolve('/assets/anime_hero.png');
+          return;
+        }
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+        URL.revokeObjectURL(objectUrl);
+        resolve(dataUrl.length <= 180000 ? dataUrl : '/assets/anime_hero.png');
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        resolve('/assets/anime_hero.png');
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve('/assets/anime_hero.png');
+    };
+    img.src = objectUrl;
+  });
 }

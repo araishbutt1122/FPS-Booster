@@ -11,6 +11,10 @@ import {
   HardDrive,
   AlertTriangle,
   Trash2,
+  Gamepad2,
+  Cpu,
+  Trophy,
+  Layers,
 } from 'lucide-react';
 import { useBooster } from '../context/BoosterContext.tsx';
 import { sound } from '../utils/audio.ts';
@@ -36,6 +40,10 @@ export const HomeScreen: React.FC = () => {
     applyOptimizationProfile,
     bottleneckReport,
     cloudBackend,
+    setCurrentScreen,
+    runRamCleanerPro,
+    updateSetting,
+    userProfile,
   } = useBooster();
 
   const [ramNotification, setRamNotification] = useState<string | null>(null);
@@ -190,13 +198,13 @@ export const HomeScreen: React.FC = () => {
           <div className="absolute -inset-1 rounded-2xl border border-cyan-400/40 opacity-75 blur-xs pointer-events-none animate-pulse" />
         </div>
 
-        {/* Title: GLOBAL GAME BOOSTER (5-Tap Admin Trigger) */}
+        {/* Title: BOOSTER PRO (5-Tap Admin Trigger) */}
         <div className="mt-2 text-center cursor-pointer select-none" onClick={handleLogoTap}>
           <h1 className="font-orbitron font-black text-2xl sm:text-3xl tracking-tight italic bg-gradient-to-r from-white via-cyan-100 to-cyan-400 bg-clip-text text-transparent drop-shadow-[0_0_15px_rgba(0,191,255,0.7)]">
-            GLOBAL GAME
+            BOOSTER
           </h1>
           <div className="font-orbitron font-extrabold text-2xl sm:text-3xl tracking-wider italic text-cyan-400 -mt-1 drop-shadow-[0_0_20px_rgba(0,229,255,0.9)]">
-            BOOSTER
+            PRO
           </div>
 
           <div className="flex items-center justify-center space-x-1.5 mt-0.5 text-xs text-amber-300 font-semibold tracking-wide">
@@ -211,6 +219,77 @@ export const HomeScreen: React.FC = () => {
 
       {/* UNIFIED ONE-TAP SUPER BOOST MASTER CONTROL (Top: Boost Details, Middle: BOOST Button) */}
       <OneTapBoostButton />
+
+      {/* 4-Button Booster Pro Quick Actions: Game Vault, RAM Clean Pro, Profile & Rank, Floating HUD */}
+      <div className="grid grid-cols-4 gap-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            haptics.selection();
+            sound.playClick();
+            setCurrentScreen('game_vault');
+          }}
+          className="p-2 rounded-2xl bg-[#071129]/90 border border-cyan-800/60 hover:border-cyan-400 flex flex-col items-center justify-center text-center space-y-1 cursor-pointer"
+        >
+          <Gamepad2 className="w-4 h-4 text-cyan-300" />
+          <span className="text-[9px] font-orbitron font-bold text-slate-200 leading-tight">
+            Game Vault
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={async () => {
+            const res = await runRamCleanerPro();
+            setRamNotification(
+              res.freedMb > 0
+                ? `RAM Cleaner Pro: Freed ${res.freedMb} MB (${res.trimmedCount} tasks trimmed)`
+                : `RAM Cleaner Pro: Optimized (${res.trimmedCount} cached tasks trimmed)`
+            );
+            setTimeout(() => setRamNotification(null), 3500);
+          }}
+          className="p-2 rounded-2xl bg-[#071129]/90 border border-emerald-800/60 hover:border-emerald-400 flex flex-col items-center justify-center text-center space-y-1 cursor-pointer"
+        >
+          <Cpu className="w-4 h-4 text-emerald-400" />
+          <span className="text-[9px] font-orbitron font-bold text-slate-200 leading-tight">
+            RAM Pro
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            haptics.selection();
+            sound.playClick();
+            setCurrentScreen('profile');
+          }}
+          className="p-2 rounded-2xl bg-[#071129]/90 border border-amber-700/60 hover:border-amber-400 flex flex-col items-center justify-center text-center space-y-1 cursor-pointer"
+        >
+          <Trophy className="w-4 h-4 text-amber-400" />
+          <span className="text-[9px] font-orbitron font-bold text-slate-200 leading-tight">
+            {userProfile.rank}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            const next = !Boolean(state.floatingWidgetEnabled);
+            updateSetting('floatingWidgetEnabled', next);
+            setSnackBarMessage(next ? 'Floating HUD Widget Active' : 'Floating HUD Widget Hidden');
+          }}
+          className={`p-2 rounded-2xl border flex flex-col items-center justify-center text-center space-y-1 cursor-pointer ${
+            state.floatingWidgetEnabled
+              ? 'bg-cyan-950/90 border-cyan-400 text-cyan-200'
+              : 'bg-[#071129]/90 border-cyan-800/60 hover:border-cyan-400 text-slate-200'
+          }`}
+        >
+          <Layers className="w-4 h-4 text-cyan-300" />
+          <span className="text-[9px] font-orbitron font-bold leading-tight">
+            {state.floatingWidgetEnabled ? 'HUD ON' : 'Float HUD'}
+          </span>
+        </button>
+      </div>
 
       {/* 3 HONEST FPS CARDS */}
       <div className="space-y-1.5 pt-1">
@@ -511,7 +590,7 @@ export const HomeScreen: React.FC = () => {
             </div>
             <h3 className="font-orbitron font-bold text-sm text-white">Clear Temporary App Cache?</h3>
             <p className="text-[11px] text-slate-300 leading-relaxed">
-              This will safely remove <strong className="text-cyan-300">{state.storage?.appTempCacheKb ?? 0} KB</strong> of temporary cache files inside Global Game Booster only. Your settings, active boost countdown, and other apps remain untouched.
+              This will safely remove <strong className="text-cyan-300">{state.storage?.appTempCacheKb ?? 0} KB</strong> of temporary cache files inside Booster Pro only. Your settings, active boost countdown, and other apps remain untouched.
             </p>
             <div className="grid grid-cols-2 gap-2 pt-1">
               <button

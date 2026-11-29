@@ -35,6 +35,7 @@ export const BoostStatusCard: React.FC = () => {
     appsList,
     setIsBoostDetailsOpen,
     setCurrentScreen,
+    getGamePingMs,
   } = useBooster();
 
   const blockedCount = appsList.filter((a) => a.isBlocked).length;
@@ -42,19 +43,23 @@ export const BoostStatusCard: React.FC = () => {
     activeGame?.name ||
     superBoost.selectedGameName ||
     firewallState.protectedGameName ||
-    'Global Game Profile';
+    'All Games Protection';
+  const targetPkg = activeGame?.packageName || firewallState.protectedGamePkg;
+  const liveGamePing = targetPkg ? getGamePingMs(targetPkg) : state.pingMs;
 
   const remainingSec = Math.max(0, state.boostTimeRemainingSec || 0);
   const resolvedFps = resolveNumericFps(state.activeFps, state.maxHardwareHz);
   const sessionClockText = remainingSec > 0 ? formatClock(remainingSec) : '00:00';
 
+  const vpnLayer = Math.min(10, Math.max(1, firewallState.vpnLayer || 1));
+  const fwLayer = Math.min(10, Math.max(1, firewallState.firewallLayer || 1));
   const vpnStateLabel = firewallState.isNativeAndroid
     ? firewallState.enabled
-      ? `VPN L#${firewallState.vpnLayer || 1}`
-      : 'READY'
+      ? `Smart L#${vpnLayer}/10`
+      : 'L#1/10 READY'
     : firewallState.enabled
-    ? `FW L#${firewallState.firewallLayer || 1}`
-    : 'READY';
+    ? `Smart L#${fwLayer}/10`
+    : 'L#1/10 READY';
 
   const handleAction = () => {
     haptics.impactLight();
@@ -102,8 +107,8 @@ export const BoostStatusCard: React.FC = () => {
                 {masterBoostActive ? 'BOOST ON' : 'READY'}
               </span>
             </div>
-            <p className="text-[10px] font-mono text-cyan-300 truncate mt-0.5">
-              {gameName} · {state.activeProfile.replace(/_/g, ' ')} · {resolvedFps} FPS
+            <p className="text-[10px] font-mono text-cyan-300 truncate mt-0.5 tabular-nums">
+              {gameName} · {resolvedFps} FPS {liveGamePing > 0 ? `· ${liveGamePing}ms` : ''}
             </p>
           </div>
         </div>

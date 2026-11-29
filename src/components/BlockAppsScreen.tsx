@@ -42,6 +42,11 @@ export const BlockAppsScreen: React.FC = () => {
   const [categoryFilter, setCategoryFilter] = useState<(typeof APP_CATEGORIES)[number]>('All');
   const [sortBy, setSortBy] = useState<'blocked' | 'name' | 'category'>('blocked');
 
+  const installedGames = useMemo(
+    () => gamesList.filter((g) => Boolean(g.isInstalled) && Boolean(g.iconDataUrl)),
+    [gamesList]
+  );
+
   const filteredApps = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = appsList.filter((app) => {
@@ -130,18 +135,18 @@ export const BlockAppsScreen: React.FC = () => {
                 <span className="text-xs font-orbitron font-bold text-white block leading-tight">
                   {firewallState.isNativeAndroid
                     ? state.isBoosting && firewallState.enabled
-                      ? `Android VpnService ACTIVE · L#${firewallState.vpnLayer || 1}/1000`
-                      : 'Android VpnService READY · 1000 Layers'
+                      ? `Smart Mode VPN ACTIVE · Layer #${Math.min(10, firewallState.vpnLayer || 1)}/10`
+                      : 'Smart Mode VPN READY · Layer #1/10'
                     : state.isBoosting
-                    ? `Local Filter Engine ACTIVE · L#${firewallState.vpnLayer || 1}/1000`
-                    : 'Local Filter Rules READY · 1000 Layers'}
+                    ? `Smart Mode Filter ACTIVE · Layer #${Math.min(10, firewallState.vpnLayer || 1)}/10`
+                    : 'Smart Mode Rules READY · Layer #1/10'}
                 </span>
                 <span className="text-[10px] text-cyan-300/80 font-mono block truncate">
                   {firewallState.isNativeAndroid
                     ? firewallState.hasVpnPermission
-                      ? `FW L#${firewallState.firewallLayer || 1}/1000 · Blocked: ${formatBytesCompact(firewallState.blockedBytesTotal)} · Calls/Game Safe`
+                      ? `Sequential L#${Math.min(10, firewallState.firewallLayer || 1)}/10 · Blocked: ${formatBytesCompact(firewallState.blockedBytesTotal)} · Game Direct DNS`
                       : 'Tap VPN Permit to grant Android VpnService permission'
-                    : 'Local App Filter & DNS Rules • Android VpnService ready on APK'}
+                    : 'Smart Mode App Filter & Game Direct DNS • Android VpnService on APK'}
                 </span>
               </div>
             </div>
@@ -163,21 +168,23 @@ export const BlockAppsScreen: React.FC = () => {
           <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-cyan-950/80 flex-wrap">
             <div className="flex items-center space-x-1.5 min-w-0 flex-1">
               <Gamepad2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <select
-                value={firewallState.protectedGamePkg}
-                onChange={(e) => {
-                  const found = gamesList.find(g => g.packageName === e.target.value);
-                  if (found) setProtectedGame(found);
-                }}
-                aria-label="Protected Game Package"
-                className="bg-[#030b1d] border border-emerald-700/60 text-emerald-300 text-[10px] font-mono rounded-lg px-2 py-1 focus:outline-none truncate max-w-[170px]"
-              >
-                {gamesList.map((g) => (
-                  <option key={g.id} value={g.packageName}>
-                    Protect: {g.name}
-                  </option>
-                ))}
-              </select>
+              {installedGames.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const idx = installedGames.findIndex((g) => g.packageName === firewallState.protectedGamePkg);
+                    const nextGame = installedGames[(idx + 1) % installedGames.length];
+                    if (nextGame) setProtectedGame(nextGame);
+                  }}
+                  className="bg-[#030b1d] border border-emerald-700/60 text-emerald-300 text-[10px] font-mono rounded-lg px-2 py-1 truncate max-w-[190px] cursor-pointer hover:border-emerald-400"
+                >
+                  Protect: {installedGames.find((g) => g.packageName === firewallState.protectedGamePkg)?.name || installedGames[0].name}
+                </button>
+              ) : (
+                <span className="bg-[#030b1d] border border-emerald-700/60 text-emerald-300 text-[10px] font-mono rounded-lg px-2 py-1 truncate">
+                  Protect: All Games
+                </span>
+              )}
             </div>
 
             <div className="flex items-center space-x-1.5 shrink-0">
@@ -237,7 +244,7 @@ export const BlockAppsScreen: React.FC = () => {
                   : 'bg-[#040d21] border-slate-800 text-slate-400 hover:border-cyan-700'
               }`}
             >
-              DNS: {firewallState.dnsFilterEnabled ? 'ON' : 'OFF'}
+              {firewallState.dnsFilterEnabled ? 'DNS: Auto (Direct)' : 'DNS: OFF'}
             </button>
           </div>
 
@@ -306,7 +313,7 @@ export const BlockAppsScreen: React.FC = () => {
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2 px-1">
           <span className="text-[10px] font-mono text-cyan-300">
-            Source: {catalogSource === 'android_packagemanager' ? 'Android PackageManager' : 'Catalog (Web Preview)'}
+            Source: {catalogSource === 'android_packagemanager' ? 'Android PackageManager' : 'Device App Filter'}
           </span>
           <div className="flex items-center space-x-1.5">
             <select
@@ -441,6 +448,7 @@ export const BlockAppsScreen: React.FC = () => {
                     iconName={app.iconName}
                     iconDataUrl={app.iconDataUrl}
                     size={44}
+                    isGame={Boolean(app.isGame || app.category === 'Games')}
                   />
 
                   <div className="min-w-0 flex-1">
@@ -467,7 +475,7 @@ export const BlockAppsScreen: React.FC = () => {
                       )}
                     </div>
                     <p className="text-[10px] text-cyan-300/80 font-mono mt-0.5 truncate">
-                      {app.category} · {app.source === 'android_installed' ? 'Installed' : 'Catalog'} ·{' '}
+                      {app.category} · {app.source === 'android_installed' ? 'Installed' : 'App Rule'} ·{' '}
                       {isNonBlockable
                         ? 'Always Whitelisted'
                         : app.isBlocked

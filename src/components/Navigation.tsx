@@ -14,7 +14,10 @@ import {
   KeyRound,
   Zap,
   AlertTriangle,
-  Play
+  Play,
+  Gamepad2,
+  Trophy,
+  Cloud,
 } from 'lucide-react';
 import { useBooster } from '../context/BoosterContext.tsx';
 import { sound } from '../utils/audio.ts';
@@ -27,7 +30,7 @@ export const StatusBar: React.FC = () => {
 };
 
 export const TopAppBar: React.FC = () => {
-  const { currentScreen, setCurrentScreen, state, masterBoostActive, setLanguage, thermalMonitor, smartSession } = useBooster();
+  const { currentScreen, setCurrentScreen, state, masterBoostActive, setLanguage, thermalMonitor, smartSession, userProfile } = useBooster();
   const isGamingHighTemp =
     thermalMonitor.isHighTempWarning ||
     ((state.isGamingModeOn || state.isBoosting || smartSession.isActive) &&
@@ -68,6 +71,10 @@ export const TopAppBar: React.FC = () => {
         return state.language === 'ur' ? 'Settings' : 'Settings';
       case 'reward_ad':
         return state.language === 'ur' ? 'Ad Dekhein • Boost Time' : 'Watch Ad • Boost Time';
+      case 'game_vault':
+        return state.language === 'ur' ? 'Game Space & Vault' : 'Game Space & Vault';
+      case 'profile':
+        return state.language === 'ur' ? 'Profile & Leaderboard' : 'Profile & Leaderboard';
       case 'privacy_policy':
         return 'Privacy Policy';
       default:
@@ -125,9 +132,8 @@ export const TopAppBar: React.FC = () => {
           </button>
         )}
 
-        {/* Top Header Timer Chip: [⏰ 30:00 Boost Left] / [⚡ Ready to Boost] */}
-        {/* NO TOP PRO BUTTON - PRO IS ONLY IN BOTTOM NAV */}
-        <div className="flex items-center space-x-2">
+        {/* Top Header Quick Chips: [Vault] [Avatar Lv] [Watch Ad / Boost Timer] */}
+        <div className="flex items-center space-x-1.5">
           {isGamingHighTemp && (
             <button
               type="button"
@@ -144,9 +150,50 @@ export const TopAppBar: React.FC = () => {
               title="High device temperature detected during gaming — tap to inspect Dashboard"
             >
               <AlertTriangle className="w-3 h-3 shrink-0" />
-              <span>{thermalMonitor.currentTempC.toFixed(0)}°C HOT</span>
+              <span>{thermalMonitor.currentTempC.toFixed(0)}°C</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => {
+              haptics.selection();
+              sound.playClick();
+              setCurrentScreen('game_vault');
+            }}
+            className={`flex items-center space-x-1 px-2 py-1 rounded-full border text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap ${
+              currentScreen === 'game_vault'
+                ? 'bg-cyan-500 text-black border-cyan-300'
+                : 'bg-slate-900/90 border-cyan-700/60 text-cyan-300 hover:border-cyan-400'
+            }`}
+            title="Open Game Space & Vault"
+          >
+            <Gamepad2 className="w-3 h-3 shrink-0" />
+            <span>Vault</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              haptics.selection();
+              sound.playClick();
+              setCurrentScreen('profile');
+            }}
+            className={`flex items-center space-x-1 pl-1 pr-2 py-0.5 rounded-full border text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap ${
+              currentScreen === 'profile'
+                ? 'bg-amber-400 text-black border-amber-300'
+                : 'bg-slate-900/90 border-amber-500/50 text-amber-200 hover:border-amber-400'
+            }`}
+            title="Open Profile, Rank & Leaderboard"
+          >
+            <img
+              src={userProfile.photoUrl || '/assets/anime_hero.png'}
+              alt={userProfile.displayName}
+              onError={(e) => {
+                (e.target as HTMLImageElement).src = '/assets/anime_hero.png';
+              }}
+              className="w-4 h-4 rounded-full object-cover"
+            />
+            <span>Lv.{userProfile.level}</span>
+          </button>
           {state.boostTimeRemainingSec > 0 ? (
             <div 
               onClick={() => {
@@ -154,16 +201,16 @@ export const TopAppBar: React.FC = () => {
                 sound.playClick();
                 setCurrentScreen('reward_ad');
               }}
-              className={`flex items-center space-x-1.5 px-3 py-1 rounded-full border text-xs font-mono cursor-pointer transition-all tabular-nums ${
+              className={`flex items-center space-x-1 px-2.5 py-1 rounded-full border text-[11px] font-mono cursor-pointer transition-all tabular-nums ${
                 masterBoostActive
                   ? 'bg-emerald-950/90 border-emerald-400/80 text-emerald-300 hover:border-emerald-300 shadow-md shadow-emerald-950'
                   : 'bg-cyan-950/90 border-cyan-500/70 text-cyan-300 hover:border-cyan-300'
               }`}
               title="Boost Countdown Remaining"
             >
-              <Clock className={`w-3.5 h-3.5 ${masterBoostActive ? 'text-emerald-400 animate-pulse' : 'text-cyan-400'}`} />
+              <Clock className={`w-3 h-3 ${masterBoostActive ? 'text-emerald-400 animate-pulse' : 'text-cyan-400'}`} />
               <span className="font-bold">
-                {formatTimer(state.boostTimeRemainingSec)} {masterBoostActive ? 'Boost ON' : 'Left'}
+                {formatTimer(state.boostTimeRemainingSec)}
               </span>
             </div>
           ) : (
@@ -173,11 +220,11 @@ export const TopAppBar: React.FC = () => {
                 sound.playClick();
                 setCurrentScreen('reward_ad');
               }}
-              className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-slate-900/90 border border-amber-500/60 text-amber-300 text-xs font-mono cursor-pointer hover:border-amber-400"
+              className="flex items-center space-x-1 px-2 py-1 rounded-full bg-slate-900/90 border border-amber-500/60 text-amber-300 text-[10px] font-mono cursor-pointer hover:border-amber-400 whitespace-nowrap"
               title="Watch 1 Ad to Start Boost Time"
             >
-              <Play className="w-3 h-3 text-amber-400 fill-amber-400" />
-              <span className="font-bold text-amber-300">Watch Ad (+30m)</span>
+              <Play className="w-2.5 h-2.5 text-amber-400 fill-amber-400" />
+              <span className="font-bold text-amber-300">+30m Ad</span>
             </div>
           )}
         </div>
@@ -197,14 +244,14 @@ export const TopAppBar: React.FC = () => {
                 <div 
                   onClick={handleLogoTap}
                   className="flex items-center space-x-2 cursor-pointer select-none"
-                  title="GLOBAL GAME BOOSTER"
+                  title="BOOSTER PRO"
                 >
                   <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-700 flex items-center justify-center shadow-lg shadow-cyan-500/30">
                     <Rocket className="w-5 h-5 text-white" />
                   </div>
                   <div>
-                    <h3 className="font-orbitron font-bold text-sm text-white">GLOBAL GAME BOOSTER</h3>
-                    <p className="text-[10px] text-cyan-400 font-mono tracking-wider">ALL-GAMES FREE EDITION</p>
+                    <h3 className="font-orbitron font-bold text-sm text-white">BOOSTER PRO</h3>
+                    <p className="text-[10px] text-cyan-400 font-mono tracking-wider">ALL-GAMES EDITION</p>
                   </div>
                 </div>
                 <button 
@@ -280,6 +327,53 @@ export const TopAppBar: React.FC = () => {
                 <button
                   onClick={() => {
                     haptics.selection();
+                    setCurrentScreen('game_vault');
+                    setIsDrawerOpen(false);
+                  }}
+                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-cyan-200 hover:bg-cyan-950/40 transition-all font-medium text-xs"
+                >
+                  <div className="flex items-center space-x-2.5">
+                    <Gamepad2 className="w-4 h-4 text-cyan-400" />
+                    <span>Game Space &amp; AI Vault</span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-500" />
+                </button>
+
+                <button
+                  onClick={() => {
+                    haptics.selection();
+                    setCurrentScreen('profile');
+                    setIsDrawerOpen(false);
+                  }}
+                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-amber-200 hover:bg-amber-950/30 transition-all font-medium text-xs"
+                >
+                  <div className="flex items-center space-x-2.5">
+                    <Trophy className="w-4 h-4 text-amber-400" />
+                    <span>Profile, Rank &amp; Leaderboard</span>
+                  </div>
+                  <span className="text-[10px] bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded font-mono">
+                    {userProfile.rank}
+                  </span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    haptics.selection();
+                    setCurrentScreen('profile');
+                    setIsDrawerOpen(false);
+                  }}
+                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-slate-200 hover:bg-cyan-950/40 transition-all font-medium text-xs"
+                >
+                  <div className="flex items-center space-x-2.5">
+                    <Cloud className="w-4 h-4 text-emerald-400" />
+                    <span>Cloud Save Settings</span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-500" />
+                </button>
+
+                <button
+                  onClick={() => {
+                    haptics.selection();
                     setCurrentScreen('dashboard');
                     setIsDrawerOpen(false);
                   }}
@@ -338,7 +432,7 @@ export const TopAppBar: React.FC = () => {
               </div>
 
               <div className="text-[10px] text-center text-slate-500 font-mono pt-1">
-                GLOBAL GAME BOOSTER • 100% Free Edition
+                BOOSTER PRO • All-Games Edition
               </div>
             </div>
           </div>

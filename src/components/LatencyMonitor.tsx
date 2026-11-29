@@ -9,11 +9,13 @@ import {
   Wifi,
 } from 'lucide-react';
 import { useNetworkDiagnostics } from '../utils/useNetworkDiagnostics.ts';
+import { useBooster } from '../context/BoosterContext.tsx';
 import { PingHistoryPoint } from '../types.ts';
 import { sound } from '../utils/audio.ts';
 import { haptics } from '../utils/haptics.ts';
 
 export const LatencyMonitor: React.FC = () => {
+  const { state, updateSetting, setSnackBarMessage } = useBooster();
   const {
     pingMs,
     jitterMs,
@@ -377,6 +379,43 @@ export const LatencyMonitor: React.FC = () => {
           {qualityReason}
         </p>
       )}
+
+      {/* #3 Ping Stabilizer 20ms & #11 Packet Loss 0% Fix Controls */}
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            const next = !(state.pingStabilizerMode !== false);
+            updateSetting('pingStabilizerMode', next);
+            setSnackBarMessage(next ? 'Ping Stabilizer 20ms Guard ON' : 'Ping Stabilizer OFF');
+          }}
+          className={`py-2 px-2.5 rounded-xl border text-[10px] font-mono font-bold flex items-center justify-between cursor-pointer ${
+            state.pingStabilizerMode !== false
+              ? 'bg-emerald-950/60 border-emerald-500/60 text-emerald-200'
+              : 'bg-[#040c1f] border-slate-800 text-slate-400'
+          }`}
+        >
+          <span>Ping Stabilizer</span>
+          <span>{state.pingStabilizerMode !== false ? 'ON' : 'OFF'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            const next = !(state.packetLossFixMode !== false);
+            updateSetting('packetLossFixMode', next);
+            setSnackBarMessage(next ? 'Packet Loss 0% Guard ON' : 'Packet Loss Guard OFF');
+          }}
+          className={`py-2 px-2.5 rounded-xl border text-[10px] font-mono font-bold flex items-center justify-between cursor-pointer ${
+            state.packetLossFixMode !== false
+              ? 'bg-cyan-950/60 border-cyan-500/60 text-cyan-200'
+              : 'bg-[#040c1f] border-slate-800 text-slate-400'
+          }`}
+        >
+          <span>Packet Loss Fix</span>
+          <span>{state.packetLossFixMode !== false ? 'ON' : 'OFF'}</span>
+        </button>
+      </div>
 
       {/* Action Controls */}
       <div className="grid grid-cols-2 gap-2">

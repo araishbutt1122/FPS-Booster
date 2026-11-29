@@ -18,9 +18,16 @@ const SettingsScreen = lazy(() =>
 const RewardAdScreen = lazy(() =>
   import('./components/RewardAdScreen.tsx').then((m) => ({ default: m.RewardAdScreen }))
 );
+const GameVaultScreen = lazy(() =>
+  import('./components/GameVaultScreen.tsx').then((m) => ({ default: m.GameVaultScreen }))
+);
+const ProfileLeaderboardScreen = lazy(() =>
+  import('./components/ProfileLeaderboardScreen.tsx').then((m) => ({ default: m.ProfileLeaderboardScreen }))
+);
 const PrivacyPolicyScreen = lazy(() =>
   import('./components/PrivacyPolicyScreen.tsx').then((m) => ({ default: m.PrivacyPolicyScreen }))
 );
+import { FloatingHudWidget } from './components/FloatingHudWidget.tsx';
 import {
   Smartphone, 
   Crown, 
@@ -129,6 +136,10 @@ const MainAppContent: React.FC = () => {
         return <SettingsScreen />;
       case 'reward_ad':
         return <RewardAdScreen />;
+      case 'game_vault':
+        return <GameVaultScreen />;
+      case 'profile':
+        return <ProfileLeaderboardScreen />;
       case 'privacy_policy':
         return <PrivacyPolicyScreen />;
       default:
@@ -150,7 +161,7 @@ const MainAppContent: React.FC = () => {
             <Zap className="w-3.5 h-3.5" />
           </div>
           <span className="font-orbitron font-extrabold text-sm tracking-wide text-white">
-            GLOBAL GAME BOOSTER
+            BOOSTER PRO
           </span>
           <span className="text-[10px] bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded font-mono">
             {state.maxHardwareHz}Hz VSYNC
@@ -161,51 +172,67 @@ const MainAppContent: React.FC = () => {
         <div className="flex items-center space-x-1 bg-slate-900/90 border border-cyan-900/60 p-1 rounded-xl shadow-lg">
           <button
             onClick={() => { haptics.selection(); sound.playClick(); setCurrentScreen('home'); }}
-            className={`px-2.5 py-1 rounded-lg font-mono text-[11px] transition-all ${
+            className={`px-2 py-1 rounded-lg font-mono text-[11px] transition-all ${
               currentScreen === 'home' ? 'bg-cyan-500 text-black font-bold' : 'text-slate-400 hover:text-white'
             }`}
           >
-            1. Home
+            Home
+          </button>
+          <button
+            onClick={() => { haptics.selection(); sound.playClick(); setCurrentScreen('game_vault'); }}
+            className={`px-2 py-1 rounded-lg font-mono text-[11px] transition-all ${
+              currentScreen === 'game_vault' ? 'bg-cyan-500 text-black font-bold' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Vault
           </button>
           <button
             onClick={() => { haptics.selection(); sound.playClick(); setCurrentScreen('fps_graphics'); }}
-            className={`px-2.5 py-1 rounded-lg font-mono text-[11px] transition-all ${
+            className={`px-2 py-1 rounded-lg font-mono text-[11px] transition-all ${
               currentScreen === 'fps_graphics' ? 'bg-cyan-500 text-black font-bold' : 'text-slate-400 hover:text-white'
             }`}
           >
-            2. FPS &amp; GFX
+            FPS
           </button>
           <button
             onClick={() => { haptics.selection(); sound.playClick(); setCurrentScreen('block_apps'); }}
-            className={`px-2.5 py-1 rounded-lg font-mono text-[11px] transition-all ${
+            className={`px-2 py-1 rounded-lg font-mono text-[11px] transition-all ${
               currentScreen === 'block_apps' ? 'bg-cyan-500 text-black font-bold' : 'text-slate-400 hover:text-white'
             }`}
           >
-            3. Block Apps
+            Firewall
           </button>
           <button
             onClick={() => { haptics.selection(); sound.playClick(); setCurrentScreen('dashboard'); }}
-            className={`px-2.5 py-1 rounded-lg font-mono text-[11px] transition-all ${
+            className={`px-2 py-1 rounded-lg font-mono text-[11px] transition-all ${
               currentScreen === 'dashboard' ? 'bg-cyan-500 text-black font-bold' : 'text-slate-400 hover:text-white'
             }`}
           >
-            4. Dashboard
-          </button>
-          <button
-            onClick={() => { haptics.selection(); sound.playClick(); setCurrentScreen('settings'); }}
-            className={`px-2.5 py-1 rounded-lg font-mono text-[11px] transition-all ${
-              currentScreen === 'settings' ? 'bg-cyan-500 text-black font-bold' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            5. Settings
+            HUD
           </button>
           <button
             onClick={() => { haptics.selection(); sound.playClick(); setCurrentScreen('reward_ad'); }}
-            className={`px-2.5 py-1 rounded-lg font-mono text-[11px] transition-all ${
+            className={`px-2 py-1 rounded-lg font-mono text-[11px] transition-all ${
               currentScreen === 'reward_ad' ? 'bg-emerald-400 text-black font-bold' : 'text-emerald-300/80 hover:text-emerald-200'
             }`}
           >
-            6. Ad Time
+            Ad
+          </button>
+          <button
+            onClick={() => { haptics.selection(); sound.playClick(); setCurrentScreen('profile'); }}
+            className={`px-2 py-1 rounded-lg font-mono text-[11px] transition-all ${
+              currentScreen === 'profile' ? 'bg-amber-400 text-black font-bold' : 'text-amber-300/85 hover:text-amber-200'
+            }`}
+          >
+            Rank
+          </button>
+          <button
+            onClick={() => { haptics.selection(); sound.playClick(); setCurrentScreen('settings'); }}
+            className={`px-2 py-1 rounded-lg font-mono text-[11px] transition-all ${
+              currentScreen === 'settings' ? 'bg-cyan-500 text-black font-bold' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Settings
           </button>
 
           {/* Toggle Device Frame / Fullscreen view */}
@@ -237,18 +264,15 @@ const MainAppContent: React.FC = () => {
 
         {/* Dynamic Screen View */}
         <div className="flex-1 flex flex-col overflow-hidden relative">
-          <Suspense
-            fallback={
-              <div className="flex-1 flex items-center justify-center text-xs font-mono text-cyan-400">
-                Loading module...
-              </div>
-            }
-          >
+          <Suspense fallback={null}>
             {renderActiveScreen()}
           </Suspense>
         </div>
 
-        {/* Bottom Nav Bar (Monitor, Block Apps, Boost, PRO, Settings) */}
+        {/* #16 Draggable Live Floating HUD Widget */}
+        {state.floatingWidgetEnabled && <FloatingHudWidget />}
+
+        {/* Bottom Nav Bar (Monitor, Block Apps, Boost, Ad Time, Settings) */}
         <BottomNavBar />
       </main>
 

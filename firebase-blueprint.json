@@ -210,6 +210,67 @@
         "createdAt": { "type": "number" }
       },
       "required": ["id", "userId", "gameName", "profileMode", "avgFps", "createdAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public non-PII gamer rank, level, coins, and boost leaderboard record",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 48 },
+        "photoUrl": { "type": "string", "maxLength": 204800 },
+        "level": { "type": "number" },
+        "xp": { "type": "number" },
+        "rank": {
+          "type": "string",
+          "enum": ["Rookie", "Bronze", "Silver", "Gold", "Platinum", "Diamond", "Heroic", "Grandmaster", "Apex Legend"]
+        },
+        "coins": { "type": "number" },
+        "totalBoosts": { "type": "number" },
+        "totalBoostMinutes": { "type": "number" },
+        "favoriteGame": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["userId", "displayName", "level", "xp", "rank", "coins", "totalBoosts", "updatedAt"]
+    },
+    "CloudUserSettings": {
+      "title": "CloudUserSettings",
+      "description": "Cloud-saved Booster Pro preferences, turbo modes, schedules, and per-game overrides",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "activeFps": { "type": "string", "enum": ["30", "45", "60", "90", "120", "higher"] },
+        "activeProfile": {
+          "type": "string",
+          "enum": ["SMART_BOOST", "PERFORMANCE_MODE", "EXTREME_MODE", "BALANCED_MODE", "BATTERY_SAVER"]
+        },
+        "resolutionScale": { "type": "string", "enum": ["720p", "1080p", "native"] },
+        "graphicsOptimized": { "type": "boolean" },
+        "performanceMode": { "type": "boolean" },
+        "reduceLag": { "type": "boolean" },
+        "improveRendering": { "type": "boolean" },
+        "antiAliasing": { "type": "boolean" },
+        "autoBoostOnGameLaunch": { "type": "boolean" },
+        "deepRamClean": { "type": "boolean" },
+        "networkOptimizer": { "type": "boolean" },
+        "batterySaverMode": { "type": "boolean" },
+        "zeroLagMode": { "type": "boolean" },
+        "cpuTurboMode": { "type": "boolean" },
+        "gpuBoostMode": { "type": "boolean" },
+        "voiceChatClearMode": { "type": "boolean" },
+        "pingStabilizerMode": { "type": "boolean" },
+        "packetLossFixMode": { "type": "boolean" },
+        "floatingWidgetEnabled": { "type": "boolean" },
+        "scheduleBoostEnabled": { "type": "boolean" },
+        "scheduleStartHour": { "type": "number" },
+        "scheduleEndHour": { "type": "number" },
+        "selectedRegionId": { "type": "string", "maxLength": 48 },
+        "blockedPackages": { "type": "array" },
+        "favoritePackages": { "type": "array" },
+        "perGameOverrides": { "type": "object" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["userId", "activeFps", "activeProfile", "updatedAt"]
     }
   },
   "firestore": {
@@ -244,6 +305,14 @@
     "/performanceReports/{reportId}": {
       "schema": { "$ref": "PerformanceReport" },
       "description": "Gaming session performance reports"
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "LeaderboardEntry" },
+      "description": "Public gamer leaderboard ranks, levels, coins, and boost counts"
+    },
+    "/cloudSettings/{userId}": {
+      "schema": { "$ref": "CloudUserSettings" },
+      "description": "Private owner-only cloud backup of Booster Pro settings and game profiles"
     }
   }
 }

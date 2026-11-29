@@ -15,11 +15,33 @@ import {
   Cloud,
   RefreshCw,
   FileBarChart2,
-  BatteryCharging
+  BatteryCharging,
+  Zap,
+  Mic,
+  Layers,
+  CalendarClock,
+  Sparkles,
+  Camera,
+  Edit3,
+  Check,
+  Trophy,
+  User,
 } from 'lucide-react';
 import { useBooster } from '../context/BoosterContext.tsx';
 import { sound } from '../utils/audio.ts';
 import { haptics } from '../utils/haptics.ts';
+import { CameraPhotoModal } from './CameraPhotoModal.tsx';
+import { computeLevelAndRank } from '../utils/aiGameDetector.ts';
+
+function formatBoostDuration(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (hrs > 0) return `${hrs}h ${mins}m ${rem}s`;
+  if (mins > 0) return `${mins}m ${rem}s`;
+  return `${rem}s`;
+}
 
 const AdminPanel = lazy(() =>
   import('./AdminPanel.tsx').then((m) => ({ default: m.AdminPanel }))
@@ -41,6 +63,13 @@ export const SettingsScreen: React.FC = () => {
     crashDiagnostics,
     submitManualPerformanceSnapshot,
     clearTemporaryCache,
+    runRamCleanerPro,
+    toggleVoiceChatClearMode,
+    updateScheduleBoost,
+    cloudSettingsStatus,
+    userProfile,
+    updateUserProfile,
+    uploadUserAvatar,
   } = useBooster();
 
   const [toast, setToast] = useState<string | null>(null);
@@ -50,7 +79,18 @@ export const SettingsScreen: React.FC = () => {
   const [adminPinError, setAdminPinError] = useState(false);
   const [isAdminOpen, setIsAdminOpen] = useState(false);
   const [isProbingDisplay, setIsProbingDisplay] = useState(false);
+  const [isCameraModalOpen, setIsCameraModalOpen] = useState(false);
+  const [isEditingName, setIsEditingName] = useState(false);
+  const [draftDisplayName, setDraftDisplayName] = useState(userProfile.displayName);
   const logoTapRef = useRef({ count: 0, lastTime: 0 });
+
+  useEffect(() => {
+    setDraftDisplayName(userProfile.displayName);
+  }, [userProfile.displayName]);
+
+  const profileLevelInfo = computeLevelAndRank(userProfile.xp || 0);
+  const totalBoostedSec =
+    userProfile.totalBoostSeconds ?? (userProfile.totalBoostMinutes || 0) * 60;
 
   useEffect(() => {
     let active = true;
@@ -111,6 +151,137 @@ export const SettingsScreen: React.FC = () => {
           <span>{toast}</span>
         </div>
       )}
+
+      {/* User Profile Section: Custom Display Name, Camera Photo, Booster Rank & Accumulated Boost Time */}
+      <section className="p-4 rounded-2xl border bg-gradient-to-br from-[#081a3e] via-[#06122c] to-[#040a1a] border-cyan-500/45 shadow-xl space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center space-x-2 min-w-0">
+            <User className="w-4 h-4 text-cyan-400 shrink-0" />
+            <h3 className="font-orbitron font-bold text-xs text-cyan-300 uppercase tracking-wider truncate">
+              User Profile
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              sound.playClick();
+              setCurrentScreen('profile');
+            }}
+            className="px-2.5 py-1 rounded-lg bg-cyan-950 border border-cyan-700/60 hover:border-cyan-400 text-cyan-200 text-[10px] font-mono font-bold flex items-center space-x-1 cursor-pointer shrink-0"
+          >
+            <Trophy className="w-3 h-3 text-amber-400" />
+            <span>Rank &amp; Leaderboard</span>
+          </button>
+        </div>
+
+        <div className="flex items-center space-x-3">
+          <div className="relative shrink-0">
+            <img
+              src={userProfile.photoUrl || '/assets/anime_hero.png'}
+              alt={userProfile.displayName}
+              onError={(e) => {
+                (e.target as HTMLImageElement).src = '/assets/anime_hero.png';
+              }}
+              className="w-16 h-16 rounded-2xl object-cover border-2 border-cyan-400 shadow-lg shadow-cyan-500/25 bg-[#040c1f]"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                haptics.selection();
+                sound.playClick();
+                setIsCameraModalOpen(true);
+              }}
+              aria-label="Capture or Upload Profile Photo"
+              className="absolute -bottom-1.5 -right-1.5 w-7 h-7 rounded-full bg-cyan-400 text-black flex items-center justify-center border-2 border-[#06122c] cursor-pointer shadow"
+            >
+              <Camera className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="min-w-0 flex-1 space-y-1.5">
+            {isEditingName ? (
+              <div className="flex items-center space-x-1.5">
+                <input
+                  type="text"
+                  maxLength={48}
+                  value={draftDisplayName}
+                  onChange={(e) => setDraftDisplayName(e.target.value)}
+                  onKeyDown={async (e) => {
+                    if (e.key === 'Enter') {
+                      setIsEditingName(false);
+                      await updateUserProfile({ displayName: draftDisplayName });
+                      showToast('Display Name Updated');
+                    }
+                  }}
+                  aria-label="Edit display name"
+                  className="flex-1 min-w-0 bg-[#030917] border border-cyan-400 rounded-lg px-2.5 py-1 text-xs font-orbitron font-bold text-white focus:outline-none"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setIsEditingName(false);
+                    await updateUserProfile({ displayName: draftDisplayName });
+                    showToast('Display Name Updated');
+                  }}
+                  aria-label="Save display name"
+                  className="p-1.5 rounded-lg bg-emerald-400 text-black cursor-pointer shrink-0"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center space-x-1.5 min-w-0">
+                <h4 className="font-orbitron font-black text-sm text-white truncate">
+                  {userProfile.displayName}
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => setIsEditingName(true)}
+                  aria-label="Edit display name"
+                  className="p-1 text-cyan-400 hover:text-cyan-200 cursor-pointer shrink-0"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            <div className="flex items-center flex-wrap gap-1.5">
+              <span
+                className="text-[10px] font-orbitron font-bold px-2 py-0.5 rounded-full border"
+                style={{
+                  color: profileLevelInfo.badgeColor,
+                  borderColor: `${profileLevelInfo.badgeColor}66`,
+                  backgroundColor: '#030b1d',
+                }}
+              >
+                {profileLevelInfo.rank}
+              </span>
+              <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-cyan-950 border border-cyan-700/60 text-cyan-300">
+                Lv.{profileLevelInfo.level}
+              </span>
+              <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-amber-950/90 border border-amber-500/50 text-amber-300">
+                {userProfile.coins} Coins
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 text-[10px] font-mono pt-1">
+          <div className="bg-[#040c1f] border border-cyan-950 rounded-xl px-2.5 py-2">
+            <span className="text-slate-400 block">TOTAL BOOST TIME</span>
+            <span className="font-orbitron font-bold text-xs text-emerald-300 tabular-nums">
+              {formatBoostDuration(totalBoostedSec)}
+            </span>
+          </div>
+          <div className="bg-[#040c1f] border border-cyan-950 rounded-xl px-2.5 py-2">
+            <span className="text-slate-400 block">COMPLETED BOOSTS</span>
+            <span className="font-orbitron font-bold text-xs text-cyan-300 tabular-nums">
+              {userProfile.totalBoosts} Sessions
+            </span>
+          </div>
+        </div>
+      </section>
 
       {/* Ad-Earned Boost Timer Header Card */}
       <div 
@@ -346,6 +517,219 @@ export const SettingsScreen: React.FC = () => {
             <div className={`w-5 h-5 rounded-full bg-white transition-transform ${state.soundAndHaptics ? 'translate-x-5' : 'translate-x-0'}`} />
           </button>
         </div>
+
+        {/* #4 Zero Lag Mode */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center space-x-3 min-w-0 flex-1">
+            <div className="w-9 h-9 rounded-xl bg-emerald-950/70 border border-emerald-700/50 flex items-center justify-center text-emerald-400 shrink-0">
+              <Zap className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h4 className="text-xs font-bold text-slate-200">Zero Lag Mode</h4>
+              <p className="text-[10px] text-slate-400">Block 100% background apps &amp; trim cached tasks on start</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !(state.zeroLagMode !== false);
+              updateSetting('zeroLagMode', next);
+              showToast(next ? 'Zero Lag Mode ON' : 'Zero Lag Mode OFF');
+            }}
+            className={`w-11 h-6 rounded-full transition-colors relative p-0.5 shrink-0 cursor-pointer ${
+              state.zeroLagMode !== false ? 'bg-emerald-500 shadow-[0_0_8px_#10b981]' : 'bg-slate-700'
+            }`}
+          >
+            <div className={`w-5 h-5 rounded-full bg-white transition-transform ${state.zeroLagMode !== false ? 'translate-x-5' : 'translate-x-0'}`} />
+          </button>
+        </div>
+
+        {/* #6 CPU Turbo & #7 GPU Boost */}
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !(state.cpuTurboMode !== false);
+              updateSetting('cpuTurboMode', next);
+              showToast(next ? 'CPU Turbo ON' : 'CPU Turbo OFF');
+            }}
+            className={`p-2.5 rounded-xl border text-left flex items-center justify-between cursor-pointer ${
+              state.cpuTurboMode !== false
+                ? 'bg-amber-950/45 border-amber-500/60 text-amber-200'
+                : 'bg-[#050c1f] border-slate-800 text-slate-400'
+            }`}
+          >
+            <span className="text-[11px] font-bold flex items-center space-x-1.5">
+              <Cpu className="w-3.5 h-3.5" />
+              <span>CPU Turbo</span>
+            </span>
+            <span className="text-[10px] font-mono font-bold">{state.cpuTurboMode !== false ? 'ON' : 'OFF'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const next = !(state.gpuBoostMode !== false);
+              updateSetting('gpuBoostMode', next);
+              showToast(next ? 'GPU Boost ON' : 'GPU Boost OFF');
+            }}
+            className={`p-2.5 rounded-xl border text-left flex items-center justify-between cursor-pointer ${
+              state.gpuBoostMode !== false
+                ? 'bg-cyan-950/55 border-cyan-500/60 text-cyan-200'
+                : 'bg-[#050c1f] border-slate-800 text-slate-400'
+            }`}
+          >
+            <span className="text-[11px] font-bold flex items-center space-x-1.5">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>GPU Boost</span>
+            </span>
+            <span className="text-[10px] font-mono font-bold">{state.gpuBoostMode !== false ? 'ON' : 'OFF'}</span>
+          </button>
+        </div>
+
+        {/* #12 Voice Chat Clear Mode */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center space-x-3 min-w-0 flex-1">
+            <div className="w-9 h-9 rounded-xl bg-purple-950/70 border border-purple-700/50 flex items-center justify-center text-purple-300 shrink-0">
+              <Mic className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h4 className="text-xs font-bold text-slate-200">Voice Chat Clear Mode</h4>
+              <p className="text-[10px] text-slate-400">Android VoIP noise suppression &amp; mic clarity</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              await toggleVoiceChatClearMode();
+              showToast(!state.voiceChatClearMode ? 'Voice Chat Clear ON' : 'Voice Chat Clear OFF');
+            }}
+            className={`w-11 h-6 rounded-full transition-colors relative p-0.5 shrink-0 cursor-pointer ${
+              state.voiceChatClearMode ? 'bg-emerald-500 shadow-[0_0_8px_#10b981]' : 'bg-slate-700'
+            }`}
+          >
+            <div className={`w-5 h-5 rounded-full bg-white transition-transform ${state.voiceChatClearMode ? 'translate-x-5' : 'translate-x-0'}`} />
+          </button>
+        </div>
+
+        {/* #16 Floating Widget */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center space-x-3 min-w-0 flex-1">
+            <div className="w-9 h-9 rounded-xl bg-cyan-950 border border-cyan-800/50 flex items-center justify-center text-cyan-400 shrink-0">
+              <Layers className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h4 className="text-xs font-bold text-slate-200">Floating HUD Widget</h4>
+              <p className="text-[10px] text-slate-400">Draggable mini live FPS · Ping · Temp pill</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !Boolean(state.floatingWidgetEnabled);
+              updateSetting('floatingWidgetEnabled', next);
+              showToast(next ? 'Floating HUD Enabled' : 'Floating HUD Hidden');
+            }}
+            className={`w-11 h-6 rounded-full transition-colors relative p-0.5 shrink-0 cursor-pointer ${
+              state.floatingWidgetEnabled ? 'bg-emerald-500 shadow-[0_0_8px_#10b981]' : 'bg-slate-700'
+            }`}
+          >
+            <div className={`w-5 h-5 rounded-full bg-white transition-transform ${state.floatingWidgetEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+          </button>
+        </div>
+
+        {/* #5 RAM Cleaner Pro One-Tap Action */}
+        <button
+          type="button"
+          onClick={async () => {
+            const res = await runRamCleanerPro();
+            showToast(
+              res.freedMb > 0
+                ? `RAM Cleaner Pro: Freed ${res.freedMb} MB`
+                : `Memory Refreshed (${res.trimmedCount} tasks trimmed)`
+            );
+          }}
+          className="w-full py-2.5 rounded-xl bg-emerald-500/20 border border-emerald-400/65 hover:bg-emerald-500/30 text-emerald-200 text-xs font-orbitron font-bold uppercase flex items-center justify-center space-x-2 cursor-pointer"
+        >
+          <Cpu className="w-4 h-4 text-emerald-300" />
+          <span>Run RAM Cleaner Pro {(state.lastRamFreedMb ?? 0) > 0 ? `(Last: ${state.lastRamFreedMb} MB)` : ''}</span>
+        </button>
+      </div>
+
+      {/* #15 Schedule Boost & #20 Cloud Save Shortcut */}
+      <div className="bg-[#071129]/90 border border-cyan-900/50 rounded-2xl p-4 shadow-xl space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center space-x-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-cyan-950 border border-cyan-800/50 flex items-center justify-center text-cyan-300 shrink-0">
+              <CalendarClock className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h4 className="text-xs font-bold text-slate-200">Schedule Boost (Night / Auto)</h4>
+              <p className="text-[10px] text-slate-400">Auto-switch profile on scheduled hours &amp; restore morning</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !Boolean(state.scheduleBoost?.enabled);
+              updateScheduleBoost({ enabled: next });
+              showToast(next ? 'Schedule Boost Enabled' : 'Schedule Boost Disabled');
+            }}
+            className={`w-11 h-6 rounded-full transition-colors relative p-0.5 shrink-0 cursor-pointer ${
+              state.scheduleBoost?.enabled ? 'bg-emerald-500 shadow-[0_0_8px_#10b981]' : 'bg-slate-700'
+            }`}
+          >
+            <div className={`w-5 h-5 rounded-full bg-white transition-transform ${state.scheduleBoost?.enabled ? 'translate-x-5' : 'translate-x-0'}`} />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 text-[10px] font-mono">
+          <label className="bg-[#050c1f] border border-cyan-950 rounded-xl p-2 flex items-center justify-between">
+            <span className="text-slate-400">Start:</span>
+            <select
+              value={state.scheduleBoost?.startHour ?? 22}
+              onChange={(e) => updateScheduleBoost({ startHour: Number(e.target.value) })}
+              className="bg-transparent text-cyan-300 font-bold focus:outline-none"
+            >
+              {Array.from({ length: 24 }, (_, h) => (
+                <option key={h} value={h} className="bg-[#050A1A]">
+                  {h.toString().padStart(2, '0')}:00
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="bg-[#050c1f] border border-cyan-950 rounded-xl p-2 flex items-center justify-between">
+            <span className="text-slate-400">Restore:</span>
+            <select
+              value={state.scheduleBoost?.endHour ?? 6}
+              onChange={(e) => updateScheduleBoost({ endHour: Number(e.target.value) })}
+              className="bg-transparent text-emerald-300 font-bold focus:outline-none"
+            >
+              {Array.from({ length: 24 }, (_, h) => (
+                <option key={h} value={h} className="bg-[#050A1A]">
+                  {h.toString().padStart(2, '0')}:00
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            sound.playClick();
+            setCurrentScreen('profile');
+          }}
+          className="w-full py-2 px-3 rounded-xl bg-cyan-950/75 border border-cyan-700/60 hover:border-cyan-400 text-cyan-200 text-[11px] font-mono font-bold flex items-center justify-between cursor-pointer"
+        >
+          <span className="flex items-center space-x-1.5">
+            <Cloud className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Cloud Save Settings &amp; Global Rank</span>
+          </span>
+          <span className="text-emerald-300 text-[10px]">
+            {cloudSettingsStatus.lastSavedAt ? 'Synced' : 'Open >'}
+          </span>
+        </button>
       </div>
 
       {/* Hardware & System Information */}
@@ -407,7 +791,7 @@ export const SettingsScreen: React.FC = () => {
               {displayInfo.widthPx}×{displayInfo.heightPx}
             </span>
             <span className="text-[9px] text-slate-400 font-mono block mt-0.5 truncate">
-              {displayInfo.densityDpi} DPI · {displayInfo.isNativeAndroid ? 'Android DisplayMetrics' : 'Web DisplayMetrics'}
+              {displayInfo.densityDpi} DPI · {displayInfo.isNativeAndroid ? 'Android DisplayMetrics' : 'Viewport Metrics'}
             </span>
           </div>
 
@@ -489,13 +873,13 @@ export const SettingsScreen: React.FC = () => {
           <div className="bg-[#050c1f] p-2.5 rounded-xl border border-cyan-950">
             <span className="text-slate-400 block">COMPATIBILITY TIER</span>
             <span className="font-bold text-xs text-cyan-300">
-              {cloudBackend.deviceTier} ({deviceCapabilities.cpuCores} Cores)
+              {cloudBackend.deviceTier === 'WEB_PREVIEW' ? 'STANDARD' : cloudBackend.deviceTier} ({deviceCapabilities.cpuCores} Cores)
             </span>
           </div>
           <div className="bg-[#050c1f] p-2.5 rounded-xl border border-cyan-950">
             <span className="text-slate-400 block">ADPF / GAME MODE</span>
             <span className="font-bold text-xs text-slate-200">
-              {deviceCapabilities.adpfSupported ? 'Supported' : 'Web Preview'} / {deviceCapabilities.gameModeState}
+              {deviceCapabilities.adpfSupported ? 'Supported' : 'Software Pacing'} / {deviceCapabilities.gameModeState}
             </span>
           </div>
           <div className="bg-[#050c1f] p-2.5 rounded-xl border border-cyan-950">
@@ -594,13 +978,13 @@ export const SettingsScreen: React.FC = () => {
         className="text-center py-3 cursor-pointer select-none group"
       >
         <p className="font-orbitron font-bold text-xs text-cyan-400 tracking-wider group-hover:text-cyan-300">
-          GLOBAL GAME BOOSTER
+          BOOSTER PRO
         </p>
         <p className="text-[10px] text-slate-400 font-medium">
           One Booster. All Your Games. • 100% Free Ad-Supported
         </p>
         <span className="text-[9px] text-slate-500 font-mono block mt-0.5">
-          All-Games Free Edition
+          All-Games Pro Edition
         </span>
       </div>
 
@@ -653,7 +1037,7 @@ export const SettingsScreen: React.FC = () => {
             </div>
             <h3 className="font-orbitron font-bold text-sm text-white">Clear App Temporary Cache?</h3>
             <p className="text-[11px] text-slate-300 leading-relaxed">
-              Removes <strong className="text-cyan-300">{state.storage?.appTempCacheKb ?? 0} KB</strong> of temporary cache files inside Global Game Booster only.
+              Removes <strong className="text-cyan-300">{state.storage?.appTempCacheKb ?? 0} KB</strong> of temporary cache files inside Booster Pro only.
             </p>
             <div className="grid grid-cols-2 gap-2 pt-1">
               <button
@@ -678,6 +1062,16 @@ export const SettingsScreen: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Camera Profile Photo Modal */}
+      <CameraPhotoModal
+        isOpen={isCameraModalOpen}
+        onClose={() => setIsCameraModalOpen(false)}
+        onPhotoSelected={async (file) => {
+          await uploadUserAvatar(file);
+          showToast('Profile Photo Saved!');
+        }}
+      />
 
       {/* Admin Panel */}
       {isAdminOpen && (

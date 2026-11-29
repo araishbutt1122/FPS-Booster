@@ -57,6 +57,7 @@ interface GamingEnginePluginInterface {
     profile: OptimizationProfileMode;
     targetFps: number;
     gamePackage?: string;
+    turboStart?: boolean;
   }): Promise<{
     applied: boolean;
     profile: string;
@@ -100,6 +101,13 @@ interface GamingEnginePluginInterface {
     enabled: boolean;
     brightness?: number;
   }>;
+  setVoiceChatClearMode(options: {
+    enabled: boolean;
+  }): Promise<{
+    applied: boolean;
+    enabled: boolean;
+    audioMode?: string;
+  }>;
   getInstalledApps(): Promise<{
     isNativeAndroid: boolean;
     count: number;
@@ -107,6 +115,7 @@ interface GamingEnginePluginInterface {
       packageName: string;
       name: string;
       category: string;
+      genre?: string;
       isSystem: boolean;
       isGame: boolean;
       iconDataUrl?: string;
@@ -128,9 +137,9 @@ interface GamingEnginePluginInterface {
     launched: boolean;
     reason?: string;
   }>;
-  openStorePage(options: { packageName: string }): Promise<{
+  openPlatformStore(options: { uri: string; fallbackUri?: string }): Promise<{
     opened: boolean;
-    packageName?: string;
+    uri?: string;
   }>;
 }
 
@@ -162,6 +171,7 @@ export interface NativeVpnStatusPayload {
   blockedIpv6Packets?: number;
   protectedGamePackage: string;
   activeBlockedPackages: string[];
+  prestagedReady?: boolean;
   eventType?: string;
   eventMessage?: string;
 }
@@ -172,6 +182,22 @@ interface GamingFirewallPluginInterface {
   requestNotificationPermission(): Promise<{ granted: boolean }>;
   savePreviousConfig(): Promise<{ saved: boolean; wasRunning: boolean; blockedCount: number }>;
   restorePreviousConfig(): Promise<{ restored: boolean; wasRunning: boolean; blockedCount: number }>;
+  prestageConfig(options: {
+    blockedPackages: string[];
+    allowedPackages?: string[];
+    blockAllNonSelected?: boolean;
+    protectedGamePackage: string;
+    dnsFilter?: boolean;
+  }): Promise<{ prestaged: boolean; layer1Preloaded: boolean }>;
+  escalateLayer(options: {
+    reason: string;
+    rebuildTunnel?: boolean;
+  }): Promise<{
+    escalated: boolean;
+    vpnLayer: number;
+    firewallLayer: number;
+    layerStatusNote: string;
+  }>;
   startFirewall(options: {
     blockedPackages: string[];
     allowedPackages?: string[];
@@ -203,7 +229,7 @@ interface GamingFirewallPluginInterface {
   requestUsageAccess(): Promise<{ granted: boolean }>;
   requestDndAccess(): Promise<{ granted: boolean }>;
   setDndMode(options: { enabled: boolean }): Promise<{ applied: boolean; granted: boolean; enabled?: boolean }>;
-  trimBackgroundApps(options: { packages: string[]; protectedGamePackage: string }): Promise<{
+  trimBackgroundApps(options: { packages: string[]; protectedGamePackage: string; fastMode?: boolean }): Promise<{
     trimmedCount: number;
     freedMb: number;
   }>;
@@ -399,7 +425,7 @@ export async function queryDeviceCapabilities(detectedHz: number): Promise<Devic
 
   return {
     isNativeAndroid: false,
-    deviceModel: navigator.userAgent.includes('Android') ? 'Android WebView' : 'Browser Preview',
+    deviceModel: navigator.userAgent.includes('Android') ? 'Android WebView' : 'Standard Client',
     androidSdk: 0,
     maxRefreshHz: webMaxHz,
     activeRefreshHz: webMaxHz,
@@ -421,7 +447,8 @@ export async function queryDeviceCapabilities(detectedHz: number): Promise<Devic
 export async function engageNativeProfile(
   profile: OptimizationProfileMode,
   targetFps: number,
-  gamePackage?: string
+  gamePackage?: string,
+  turboStart: boolean = false
 ): Promise<{ nativeApplied: boolean; adpfEngaged: boolean }> {
   if (!isNativeAndroidRuntime()) {
     return { nativeApplied: false, adpfEngaged: false };
@@ -431,6 +458,7 @@ export async function engageNativeProfile(
       profile,
       targetFps,
       gamePackage: gamePackage || '',
+      turboStart,
     });
     return { nativeApplied: Boolean(res.applied), adpfEngaged: Boolean(res.adpfEngaged) };
   } catch {
@@ -445,6 +473,16 @@ export async function applyNativeScreenBrightness(
   if (!isNativeAndroidRuntime()) return false;
   try {
     const res = await GamingEngineNative.setScreenBrightness({ enabled, level });
+    return Boolean(res.applied);
+  } catch {
+    return false;
+  }
+}
+
+export async function setNativeVoiceChatClearMode(enabled: boolean): Promise<boolean> {
+  if (!isNativeAndroidRuntime()) return false;
+  try {
+    const res = await GamingEngineNative.setVoiceChatClearMode({ enabled });
     return Boolean(res.applied);
   } catch {
     return false;
@@ -486,15 +524,44 @@ export async function setNativeDndMode(enabled: boolean): Promise<{ applied: boo
   }
 }
 
+export async function prestageNativeFirewallConfig(options: {
+  blockedPackages: string[];
+  allowedPackages?: string[];
+  blockAllNonSelected?: boolean;
+  protectedGamePackage: string;
+  dnsFilter?: boolean;
+}): Promise<boolean> {
+  if (!isNativeAndroidRuntime()) return false;
+  try {
+    const res = await GamingFirewallNative.prestageConfig(options);
+    return Boolean(res?.prestaged);
+  } catch {
+    return false;
+  }
+}
+
+export async function escalateNativeFirewallLayer(
+  reason: string,
+  rebuildTunnel: boolean = false
+): Promise<{ escalated: boolean; vpnLayer: number; firewallLayer: number; layerStatusNote?: string } | null> {
+  if (!isNativeAndroidRuntime()) return null;
+  try {
+    return await GamingFirewallNative.escalateLayer({ reason, rebuildTunnel });
+  } catch {
+    return null;
+  }
+}
+
 export async function trimNativeBackgroundMemory(
   packages: string[],
-  protectedGamePackage: string
+  protectedGamePackage: string,
+  fastMode: boolean = false
 ): Promise<{ trimmedCount: number; freedMb: number }> {
   if (!isNativeAndroidRuntime()) {
     return { trimmedCount: 0, freedMb: 0 };
   }
   try {
-    return await GamingFirewallNative.trimBackgroundApps({ packages, protectedGamePackage });
+    return await GamingFirewallNative.trimBackgroundApps({ packages, protectedGamePackage, fastMode });
   } catch {
     return { trimmedCount: 0, freedMb: 0 };
   }
@@ -619,52 +686,34 @@ export function categorizePackageName(
 
 const GAME_ACCENT_COLORS = ['#06b6d4', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#3b82f6', '#ef4444'];
 
-export const GLOBAL_GAMES_CATALOG: GameItem[] = [
-  { id: 'g1', name: 'PUBG Mobile', packageName: 'com.tencent.ig', genre: 'Battle Royale', category: 'Shooter', iconColor: '#f59e0b', source: 'catalog' },
-  { id: 'g2', name: 'BGMI', packageName: 'com.pubg.imobile', genre: 'Battle Royale', category: 'Shooter', iconColor: '#10b981', source: 'catalog' },
-  { id: 'g3', name: 'Free Fire', packageName: 'com.dts.freefireth', genre: 'Survival Shooter', category: 'Shooter', iconColor: '#ef4444', source: 'catalog' },
-  { id: 'g4', name: 'Free Fire MAX', packageName: 'com.dts.freefiremax', genre: 'Ultra Survival', category: 'Shooter', iconColor: '#8b5cf6', source: 'catalog' },
-  { id: 'g5', name: 'Call of Duty: Mobile', packageName: 'com.activision.callofduty.shooter', genre: 'Tactical FPS', category: 'Shooter', iconColor: '#06b6d4', source: 'catalog' },
-  { id: 'g6', name: 'Warzone Mobile', packageName: 'com.activision.callofduty.warzone', genre: 'Battle Royale', category: 'Shooter', iconColor: '#22d3ee', source: 'catalog' },
-  { id: 'g7', name: 'Apex Legends / Blood Strike', packageName: 'com.netease.newspike', genre: 'Fast FPS', category: 'Shooter', iconColor: '#f43f5e', source: 'catalog' },
-  { id: 'g8', name: 'Mobile Legends: Bang Bang', packageName: 'com.mobile.legends', genre: 'MOBA 5v5', category: 'MOBA', iconColor: '#3b82f6', source: 'catalog' },
-  { id: 'g9', name: 'Honor of Kings', packageName: 'com.levelinfinite.sgameGlobal', genre: 'MOBA 5v5', category: 'MOBA', iconColor: '#f59e0b', source: 'catalog' },
-  { id: 'g10', name: 'League of Legends: Wild Rift', packageName: 'com.riotgames.league.wildrift', genre: 'MOBA 5v5', category: 'MOBA', iconColor: '#38bdf8', source: 'catalog' },
-  { id: 'g11', name: 'Genshin Impact', packageName: 'com.miHoYo.GenshinImpact', genre: 'Open-World RPG', category: 'RPG', iconColor: '#a855f7', source: 'catalog' },
-  { id: 'g12', name: 'Honkai: Star Rail', packageName: 'com.HoYoverse.hkrpgoversea', genre: 'Sci-Fi RPG', category: 'RPG', iconColor: '#818cf8', source: 'catalog' },
-  { id: 'g13', name: 'Wuthering Waves', packageName: 'com.kurogame.wutheringwaves.global', genre: 'Action RPG', category: 'RPG', iconColor: '#2dd4bf', source: 'catalog' },
-  { id: 'g14', name: 'Fortnite', packageName: 'com.epicgames.fortnite', genre: 'Battle Royale', category: 'Shooter', iconColor: '#60a5fa', source: 'catalog' },
-  { id: 'g15', name: 'Roblox', packageName: 'com.roblox.client', genre: 'Sandbox World', category: 'Sandbox', iconColor: '#e11d48', source: 'catalog' },
-  { id: 'g16', name: 'Minecraft', packageName: 'com.mojang.minecraftpe', genre: 'Sandbox Survival', category: 'Sandbox', iconColor: '#22c55e', source: 'catalog' },
-  { id: 'g17', name: 'Brawl Stars', packageName: 'com.supercell.brawlstars', genre: 'Arena Brawler', category: 'Action', iconColor: '#eab308', source: 'catalog' },
-  { id: 'g18', name: 'Clash Royale', packageName: 'com.supercell.clashroyale', genre: 'Real-Time Strategy', category: 'Strategy', iconColor: '#3b82f6', source: 'catalog' },
-  { id: 'g19', name: 'Clash of Clans', packageName: 'com.supercell.clashofclans', genre: 'Base Strategy', category: 'Strategy', iconColor: '#f97316', source: 'catalog' },
-  { id: 'g20', name: 'EA SPORTS FC Mobile', packageName: 'com.ea.gp.fifamobile', genre: 'Sports Football', category: 'Sports', iconColor: '#10b981', source: 'catalog' },
-  { id: 'g21', name: 'eFootball', packageName: 'jp.konami.pesam', genre: 'Sports Football', category: 'Sports', iconColor: '#2563eb', source: 'catalog' },
-  { id: 'g22', name: 'Asphalt Legends Unite', packageName: 'com.gameloft.android.ANMP.GloftA9HM', genre: 'Arcade Racing', category: 'Racing', iconColor: '#ec4899', source: 'catalog' },
-  { id: 'g23', name: 'CarX Street', packageName: 'com.carxtech.sr', genre: 'Open-World Racing', category: 'Racing', iconColor: '#f43f5e', source: 'catalog' },
-  { id: 'g24', name: 'Standoff 2', packageName: 'com.axlebolt.standoff2', genre: 'Competitive FPS', category: 'Shooter', iconColor: '#fb923c', source: 'catalog' },
-  { id: 'g25', name: 'Arena Breakout', packageName: 'com.proximabeta.mf.uamo', genre: 'Tactical Extraction', category: 'Shooter', iconColor: '#94a3b8', source: 'catalog' },
-];
+// Strictly installed games via PackageManager only — zero hardcoded game catalog
+export const GLOBAL_GAMES_CATALOG: GameItem[] = [];
 
-export async function fetchNativeInstalledApps(): Promise<AppBlockItem[]> {
+export interface UnifiedNativeAppItem extends AppBlockItem {
+  genre?: string;
+}
+
+export async function fetchNativeInstalledApps(): Promise<UnifiedNativeAppItem[]> {
   if (!isNativeAndroidRuntime()) return [];
   try {
     const res = await GamingEngineNative.getInstalledApps();
     if (!res?.apps || !Array.isArray(res.apps)) return [];
-    return res.apps.map((a, idx) => ({
-      id: `native_${a.packageName}`,
-      name: a.name || a.packageName,
-      packageName: a.packageName,
-      category: categorizePackageName(a.packageName, a.name, a.isSystem, a.isGame),
-      isBlocked: false,
-      blockedDataMb: Math.max(2, 24 - (idx % 18)),
-      iconName: a.name || a.packageName,
-      iconDataUrl: a.iconDataUrl,
-      isSystem: Boolean(a.isSystem),
-      isGame: Boolean(a.isGame),
-      source: 'android_installed',
-    }));
+    return res.apps
+      .filter((a) => Boolean(a.iconDataUrl))
+      .map((a, idx) => ({
+        id: `native_${a.packageName}`,
+        name: a.name || a.packageName,
+        packageName: a.packageName,
+        category: categorizePackageName(a.packageName, a.name, a.isSystem, a.isGame),
+        genre: a.genre || a.category || (a.isGame ? 'Installed Game' : 'App'),
+        isBlocked: false,
+        blockedDataMb: Math.max(2, 24 - (idx % 18)),
+        iconName: a.name || a.packageName,
+        iconDataUrl: a.iconDataUrl,
+        isSystem: Boolean(a.isSystem),
+        isGame: Boolean(a.isGame),
+        source: 'android_installed',
+      }));
   } catch {
     return [];
   }
@@ -675,17 +724,19 @@ export async function fetchNativeInstalledGames(): Promise<GameItem[]> {
   try {
     const res = await GamingEngineNative.getInstalledGames();
     if (!res?.games || !Array.isArray(res.games)) return [];
-    return res.games.map((g, idx) => ({
-      id: `native_game_${g.packageName}`,
-      name: g.name || g.packageName,
-      packageName: g.packageName,
-      genre: g.category || 'Installed Game',
-      category: g.category || 'Games',
-      iconColor: GAME_ACCENT_COLORS[idx % GAME_ACCENT_COLORS.length],
-      iconDataUrl: g.iconDataUrl,
-      source: 'android_installed',
-      isInstalled: true,
-    }));
+    return res.games
+      .filter((g) => Boolean(g.iconDataUrl))
+      .map((g, idx) => ({
+        id: `native_game_${g.packageName}`,
+        name: g.name || g.packageName,
+        packageName: g.packageName,
+        genre: g.category || 'Installed Game',
+        category: g.category || 'Games',
+        iconColor: GAME_ACCENT_COLORS[idx % GAME_ACCENT_COLORS.length],
+        iconDataUrl: g.iconDataUrl,
+        source: 'android_installed',
+        isInstalled: true,
+      }));
   } catch {
     return [];
   }
@@ -702,28 +753,14 @@ export async function launchNativeGamePackage(packageName: string): Promise<{ la
   }
 }
 
-export async function openGameStorePage(packageName: string): Promise<{ opened: boolean }> {
-  const pkg = packageName.trim();
-  if (!pkg) return { opened: false };
-  if (isNativeAndroidRuntime()) {
-    try {
-      const res = await GamingEngineNative.openStorePage({ packageName: pkg });
-      return { opened: Boolean(res?.opened) };
-    } catch {
-      return { opened: false };
-    }
+export async function openNativePlatformStore(uri: string, fallbackUri?: string): Promise<boolean> {
+  if (!isNativeAndroidRuntime()) return false;
+  try {
+    const res = await GamingEngineNative.openPlatformStore({ uri, fallbackUri });
+    return Boolean(res?.opened);
+  } catch {
+    return false;
   }
-  if (typeof document !== 'undefined') {
-    const a = document.createElement('a');
-    a.href = `https://play.google.com/store/apps/details?id=${encodeURIComponent(pkg)}`;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    return { opened: true };
-  }
-  return { opened: false };
 }
 
 interface CapacitorAdMobPlugin {

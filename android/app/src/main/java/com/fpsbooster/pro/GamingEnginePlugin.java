@@ -18,8 +18,11 @@ import android.net.NetworkCapabilities;
 import android.net.TrafficStats;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
+import android.media.AudioManager;
 import android.os.BatteryManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PerformanceHintManager;
 import android.os.PowerManager;
 import android.os.Process;
@@ -65,6 +68,8 @@ import java.util.concurrent.Executors;
 public class GamingEnginePlugin extends Plugin {
     private Object adpfSessionObj = null;
     private Object thermalListenerObj = null;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable turboSettleRunnable = null;
     private final ExecutorService netProbeExecutor = Executors.newSingleThreadExecutor();
 
     @Override
@@ -301,6 +306,7 @@ public class GamingEnginePlugin extends Plugin {
         String profile = call.getString("profile", "SMART_BOOST");
         int targetFps = call.getInt("targetFps", 60);
         String gamePackage = call.getString("gamePackage", "");
+        boolean turboStart = Boolean.TRUE.equals(call.getBoolean("turboStart", false));
 
         Context ctx = getContext();
         Activity act = getActivity();
@@ -308,8 +314,20 @@ public class GamingEnginePlugin extends Plugin {
         // 1. Update ADPF PerformanceHintManager target work duration when available (API 31+)
         boolean adpfEngaged = false;
         if (ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            long targetNanos = Math.round(1_000_000_000.0 / Math.max(30, targetFps));
-            adpfEngaged = engageAdpfSession(ctx, targetNanos);
+            final long targetNanos = Math.round(1_000_000_000.0 / Math.max(30, targetFps));
+            if (turboSettleRunnable != null) {
+                mainHandler.removeCallbacks(turboSettleRunnable);
+                turboSettleRunnable = null;
+            }
+            if (turboStart && targetFps < 120) {
+                // 2-second 120Hz ADPF turbo burst, then settle smoothly to user's target FPS
+                adpfEngaged = engageAdpfSession(ctx, 8_333_333L);
+                final Context appCtx = ctx.getApplicationContext();
+                turboSettleRunnable = () -> engageAdpfSession(appCtx, targetNanos);
+                mainHandler.postDelayed(turboSettleRunnable, 2000L);
+            } else {
+                adpfEngaged = engageAdpfSession(ctx, targetNanos);
+            }
         }
 
         // 2. Hint preferred window refresh rate cleanly on UI thread
@@ -341,6 +359,7 @@ public class GamingEnginePlugin extends Plugin {
         ret.put("profile", profile);
         ret.put("targetFps", targetFps);
         ret.put("adpfEngaged", adpfEngaged);
+        ret.put("turboEngaged", turboStart);
         ret.put("gameInstalled", gameInstalled);
         call.resolve(ret);
     }
@@ -380,6 +399,32 @@ public class GamingEnginePlugin extends Plugin {
             ret.put("brightness", targetBrightness);
             call.resolve(ret);
         });
+    }
+
+    @PluginMethod
+    public void setVoiceChatClearMode(PluginCall call) {
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        Context ctx = getContext();
+        boolean applied = false;
+        String modeLabel = "NORMAL";
+        if (ctx != null) {
+            try {
+                AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    am.setMode(enabled ? AudioManager.MODE_IN_COMMUNICATION : AudioManager.MODE_NORMAL);
+                    if (enabled) {
+                        am.setParameters("noise_suppression=on;aec=on");
+                    }
+                    applied = true;
+                    modeLabel = enabled ? "IN_COMMUNICATION_LOW_LATENCY" : "NORMAL";
+                }
+            } catch (Exception ignored) {}
+        }
+        JSObject ret = new JSObject();
+        ret.put("applied", applied);
+        ret.put("enabled", enabled);
+        ret.put("audioMode", modeLabel);
+        call.resolve(ret);
     }
 
     @PluginMethod
@@ -587,15 +632,18 @@ public class GamingEnginePlugin extends Plugin {
                         CharSequence labelCs = pm.getApplicationLabel(ai);
                         String appName = labelCs != null ? labelCs.toString().trim() : pkg;
                         String category = classifyAppCategory(pkg, appName, isSystem, isGame);
+                        String genre = isGame ? classifyGameGenre(pkg, appName) : category;
                         String iconDataUrl = encodeDrawableToDataUrl(pm.getApplicationIcon(ai));
+                        if (iconDataUrl == null || iconDataUrl.isEmpty()) continue;
 
                         JSObject obj = new JSObject();
                         obj.put("packageName", pkg);
                         obj.put("name", appName);
                         obj.put("category", category);
+                        obj.put("genre", genre);
                         obj.put("isGame", isGame);
                         obj.put("isSystem", isSystem);
-                        if (iconDataUrl != null) obj.put("iconDataUrl", iconDataUrl);
+                        obj.put("iconDataUrl", iconDataUrl);
                         appsArr.put(obj);
                     } catch (Exception ignored) {}
                 }
@@ -614,15 +662,18 @@ public class GamingEnginePlugin extends Plugin {
                         CharSequence labelCs = pm.getApplicationLabel(ai);
                         String appName = labelCs != null ? labelCs.toString().trim() : pkg;
                         String category = classifyAppCategory(pkg, appName, isSystem, isGame);
+                        String genre = isGame ? classifyGameGenre(pkg, appName) : category;
                         String iconDataUrl = encodeDrawableToDataUrl(pm.getApplicationIcon(ai));
+                        if (iconDataUrl == null || iconDataUrl.isEmpty()) continue;
 
                         JSObject obj = new JSObject();
                         obj.put("packageName", pkg);
                         obj.put("name", appName);
                         obj.put("category", category);
+                        obj.put("genre", genre);
                         obj.put("isGame", isGame);
                         obj.put("isSystem", isSystem);
-                        if (iconDataUrl != null) obj.put("iconDataUrl", iconDataUrl);
+                        obj.put("iconDataUrl", iconDataUrl);
                         appsArr.put(obj);
                     } catch (Exception ignored) {}
                 }
@@ -665,10 +716,12 @@ public class GamingEnginePlugin extends Plugin {
                     try {
                         ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
                         if (!isGameApp(ai, pkg)) continue;
+                        if (pm.getLaunchIntentForPackage(pkg) == null) continue;
+                        String iconDataUrl = encodeDrawableToDataUrl(pm.getApplicationIcon(ai));
+                        if (iconDataUrl == null || iconDataUrl.isEmpty()) continue;
                         CharSequence labelCs = pm.getApplicationLabel(ai);
                         String appName = labelCs != null ? labelCs.toString().trim() : pkg;
                         String genre = classifyGameGenre(pkg, appName);
-                        String iconDataUrl = encodeDrawableToDataUrl(pm.getApplicationIcon(ai));
 
                         JSObject obj = new JSObject();
                         obj.put("packageName", pkg);
@@ -676,7 +729,7 @@ public class GamingEnginePlugin extends Plugin {
                         obj.put("category", genre);
                         obj.put("isGame", true);
                         obj.put("isInstalled", true);
-                        if (iconDataUrl != null) obj.put("iconDataUrl", iconDataUrl);
+                        obj.put("iconDataUrl", iconDataUrl);
                         gamesArr.put(obj);
                     } catch (Exception ignored) {}
                 }
@@ -690,10 +743,11 @@ public class GamingEnginePlugin extends Plugin {
                     if (pm.getLaunchIntentForPackage(pkg) == null) continue;
                     seen.add(pkg);
                     try {
+                        String iconDataUrl = encodeDrawableToDataUrl(pm.getApplicationIcon(ai));
+                        if (iconDataUrl == null || iconDataUrl.isEmpty()) continue;
                         CharSequence labelCs = pm.getApplicationLabel(ai);
                         String appName = labelCs != null ? labelCs.toString().trim() : pkg;
                         String genre = classifyGameGenre(pkg, appName);
-                        String iconDataUrl = encodeDrawableToDataUrl(pm.getApplicationIcon(ai));
 
                         JSObject obj = new JSObject();
                         obj.put("packageName", pkg);
@@ -701,7 +755,7 @@ public class GamingEnginePlugin extends Plugin {
                         obj.put("category", genre);
                         obj.put("isGame", true);
                         obj.put("isInstalled", true);
-                        if (iconDataUrl != null) obj.put("iconDataUrl", iconDataUrl);
+                        obj.put("iconDataUrl", iconDataUrl);
                         gamesArr.put(obj);
                     } catch (Exception ignored) {}
                 }
@@ -750,43 +804,33 @@ public class GamingEnginePlugin extends Plugin {
     }
 
     @PluginMethod
-    public void openStorePage(PluginCall call) {
-        String packageName = call.getString("packageName", "");
+    public void openPlatformStore(PluginCall call) {
+        String uri = call.getString("uri", "");
+        String fallbackUri = call.getString("fallbackUri", "");
         Context ctx = getContext();
-        if (ctx == null || packageName == null || packageName.trim().isEmpty()) {
+        if (ctx == null || ((uri == null || uri.trim().isEmpty()) && (fallbackUri == null || fallbackUri.trim().isEmpty()))) {
             JSObject ret = new JSObject();
             ret.put("opened", false);
             call.resolve(ret);
             return;
         }
-        String pkg = packageName.trim();
-        try {
-            Intent marketIntent = new Intent(
-                Intent.ACTION_VIEW,
-                android.net.Uri.parse("market://details?id=" + pkg)
-            );
-            marketIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(marketIntent);
-            JSObject ret = new JSObject();
-            ret.put("opened", true);
-            ret.put("packageName", pkg);
-            call.resolve(ret);
-            return;
-        } catch (Exception ignored) {}
-
-        try {
-            Intent webIntent = new Intent(
-                Intent.ACTION_VIEW,
-                android.net.Uri.parse("https://play.google.com/store/apps/details?id=" + pkg)
-            );
-            webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(webIntent);
-            JSObject ret = new JSObject();
-            ret.put("opened", true);
-            ret.put("packageName", pkg);
-            call.resolve(ret);
-            return;
-        } catch (Exception ignored) {}
+        String[] candidates = new String[] {
+            uri != null ? uri.trim() : "",
+            fallbackUri != null ? fallbackUri.trim() : ""
+        };
+        for (String target : candidates) {
+            if (target.isEmpty()) continue;
+            try {
+                Intent storeIntent = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(target));
+                storeIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(storeIntent);
+                JSObject ret = new JSObject();
+                ret.put("opened", true);
+                ret.put("uri", target);
+                call.resolve(ret);
+                return;
+            } catch (Exception ignored) {}
+        }
 
         JSObject ret = new JSObject();
         ret.put("opened", false);
@@ -799,6 +843,9 @@ public class GamingEnginePlugin extends Plugin {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && ai.category == ApplicationInfo.CATEGORY_GAME) {
             return true;
         }
+        if (hasGameEngineNativeLib(ai.nativeLibraryDir)) {
+            return true;
+        }
         String p = pkg.toLowerCase(Locale.US);
         return p.contains("tencent.ig") || p.contains("freefire") || p.contains("callofduty")
             || p.contains("pubg") || p.contains("fortnite") || p.contains("roblox")
@@ -808,7 +855,42 @@ public class GamingEnginePlugin extends Plugin {
             || p.contains("efootball") || p.contains("fifamobile") || p.contains("standoff2")
             || p.contains("bloodstrike") || p.contains("newspike") || p.contains("farlight")
             || p.contains("arenabreakout") || p.contains("dreamleague") || p.contains("spacemafia")
-            || p.contains("sgameglobal") || p.contains("carxtech");
+            || p.contains("sgameglobal") || p.contains("carxtech") || p.contains("proximabeta")
+            || p.contains("levelinfinite") || p.contains("garena") || p.contains("mihoyo")
+            || p.contains("hoyoverse") || p.contains("kurogame") || p.contains("netease")
+            || p.contains("gameloft") || p.contains("krafton") || p.contains("mojang")
+            || p.contains("niantic") || p.contains("ea.gp") || p.contains("konami")
+            || p.contains("bandainamco") || p.contains("nexon") || p.contains("netmarble")
+            || p.contains("com2us") || p.contains("lilithgame") || p.contains("habby")
+            || p.contains("miniclip") || p.contains("halfbrick") || p.contains("outfit7")
+            || p.contains("kiloo") || p.contains("sybogames") || p.contains("playrix")
+            || p.contains("king.") || p.contains("zynga") || p.contains("innogames")
+            || p.contains("plarium") || p.contains("igg.") || p.contains("funplus")
+            || p.contains("yotta") || p.contains("centurygame") || p.contains("devsisters")
+            || p.contains("ncsoft") || p.contains("pearlabyss") || p.contains("wargaming")
+            || p.contains("gaijin") || p.contains("innersloth") || p.contains("riotgames")
+            || p.contains("epicgames") || p.contains("bhvr") || p.contains("activision")
+            || p.contains(".game.");
+    }
+
+    private boolean hasGameEngineNativeLib(String nativeLibDir) {
+        if (nativeLibDir == null || nativeLibDir.isEmpty()) return false;
+        try {
+            File dir = new File(nativeLibDir);
+            if (!dir.exists() || !dir.isDirectory()) return false;
+            String[] libs = dir.list();
+            if (libs == null) return false;
+            for (String lib : libs) {
+                String lower = lib.toLowerCase(Locale.US);
+                if (lower.equals("libunity.so") || lower.equals("libil2cpp.so")
+                    || lower.equals("libue4.so") || lower.equals("libunreal.so")
+                    || lower.startsWith("libcocos2d") || lower.startsWith("libgodot")
+                    || lower.equals("libgdx.so") || lower.startsWith("libcri_ware")) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
     }
 
     private String classifyGameGenre(String pkg, String name) {
@@ -871,22 +953,26 @@ public class GamingEnginePlugin extends Plugin {
 
     private String encodeDrawableToDataUrl(Drawable drawable) {
         if (drawable == null) return null;
+        final int targetSize = 96;
         Bitmap bitmap = null;
         boolean ownsBitmap = false;
         try {
             if (drawable instanceof BitmapDrawable && ((BitmapDrawable) drawable).getBitmap() != null) {
                 Bitmap src = ((BitmapDrawable) drawable).getBitmap();
-                bitmap = Bitmap.createScaledBitmap(src, 72, 72, true);
-                ownsBitmap = bitmap != src;
-            } else {
-                bitmap = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888);
+                if (!src.isRecycled() && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || src.getConfig() != Bitmap.Config.HARDWARE)) {
+                    bitmap = Bitmap.createScaledBitmap(src, targetSize, targetSize, true);
+                    ownsBitmap = bitmap != src;
+                }
+            }
+            if (bitmap == null) {
+                bitmap = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888);
                 ownsBitmap = true;
                 Canvas canvas = new Canvas(bitmap);
                 drawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
                 drawable.draw(canvas);
             }
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            bitmap.compress(Bitmap.CompressFormat.PNG, 85, baos);
+            bitmap.compress(Bitmap.CompressFormat.PNG, 90, baos);
             String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
             return "data:image/png;base64," + b64;
         } catch (Exception e) {
@@ -979,6 +1065,8 @@ public class GamingEnginePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        mainHandler.removeCallbacksAndMessages(null);
+        turboSettleRunnable = null;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && thermalListenerObj instanceof PowerManager.OnThermalStatusChangedListener) {
             try {
                 Context ctx = getContext();

@@ -426,7 +426,7 @@ export function useNetworkDiagnostics(): UseNetworkDiagnosticsResult {
     connectionType: networkDiagnostics.connectionType,
     wifiBand: networkDiagnostics.wifiBand ?? null,
     wifiRssiDbm: networkDiagnostics.wifiRssiDbm,
-    fastDnsServer: networkDiagnostics.fastDnsServer || (firewallState.dnsFilterEnabled ? '1.1.1.1 / 1.0.0.1' : 'ISP Default'),
+    fastDnsServer: networkDiagnostics.fastDnsServer || (firewallState.dnsFilterEnabled ? 'Auto (Game Direct)' : 'ISP Default'),
     isRouteLocked: Boolean(networkDiagnostics.isRouteLocked ?? masterBoostActive),
     qualityLevel: quality.level,
     qualityLabel: quality.label,

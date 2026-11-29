@@ -56,13 +56,15 @@ export const BoostDetailsModal: React.FC = () => {
     boostDetailsSummary?.profileName || state.activeProfile.replace(/_/g, ' ');
   const targetFps = resolveNumericFps(boostDetailsSummary?.targetFps || state.activeFps, state.maxHardwareHz);
   const vpnActive = boostDetailsSummary?.vpnActive ?? firewallState.enabled;
+  const vpnLayer = Math.min(10, Math.max(1, firewallState.vpnLayer || 1));
+  const fwLayer = Math.min(10, Math.max(1, firewallState.firewallLayer || 1));
   const vpnStateLabel = firewallState.isNativeAndroid
     ? firewallState.enabled
-      ? `${firewallState.connectionState} · Layer #${firewallState.vpnLayer || 1}/1000`
-      : 'READY · 1000 Layers'
+      ? `${firewallState.connectionState} · Smart Mode Layer #${vpnLayer}/10`
+      : 'Smart Mode · Layer #1/10 Ready'
     : vpnActive
-    ? `LOCAL FILTER ENGINE · Layer #${firewallState.firewallLayer || 1}/1000`
-    : 'READY · 1000 Layers';
+    ? `Smart Mode · Layer #${fwLayer}/10 Active`
+    : 'Smart Mode · Layer #1/10 Ready';
   const blockedNames =
     boostDetailsSummary?.blockedAppNames && boostDetailsSummary.blockedAppNames.length > 0
       ? boostDetailsSummary.blockedAppNames
@@ -145,20 +147,20 @@ export const BoostDetailsModal: React.FC = () => {
             <div className="flex items-start space-x-2.5 min-w-0">
               <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
               <div className="min-w-0">
-                <div className="text-slate-400 text-[10px] uppercase">VPN Firewall Engine</div>
+                <div className="text-slate-400 text-[10px] uppercase">VPN (Smart Mode)</div>
                 <div className="text-white font-orbitron font-bold text-xs mt-0.5">
                   {firewallState.isNativeAndroid
                     ? `Android VpnService (${vpnStateLabel})`
                     : vpnActive
-                    ? `Local Filter Engine Active (L#${firewallState.vpnLayer || 1}/1000)`
-                    : 'Local Filter Rules Ready (1000 Layers)'}
+                    ? `Smart Mode Active (Layer #${vpnLayer}/10)`
+                    : 'Smart Mode Ready (Default Layer 1/10)'}
                 </div>
                 <div className="text-[10px] text-slate-300 mt-0.5">
                   {firewallState.isNativeAndroid
                     ? firewallState.persistentServiceRunning
-                      ? `2s Watchdog · HB #${firewallState.heartbeatCount ?? 0} · FW L#${firewallState.firewallLayer || 1}/1000`
-                      : 'Foreground Guard Ready'
-                    : `FW L#${firewallState.firewallLayer || 1}/1000 · Local app filtering & DNS guard`}
+                      ? `2s Guard · HB #${firewallState.heartbeatCount ?? 0} · Sequential Layer #${fwLayer}/10`
+                      : 'Sequential Guard Ready (Max 10 Layers)'
+                    : `Sequential Layer #${fwLayer}/10 · Escalates only if needed`}
                 </div>
               </div>
             </div>
@@ -177,9 +179,9 @@ export const BoostDetailsModal: React.FC = () => {
               <div className="flex items-start space-x-2.5 min-w-0">
                 <Layers className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
                 <div className="min-w-0">
-                  <div className="text-slate-400 text-[10px] uppercase">Background Data Blocking</div>
+                  <div className="text-slate-400 text-[10px] uppercase">Background Data &amp; DNS</div>
                   <div className="text-white font-orbitron font-bold text-xs mt-0.5 tabular-nums">
-                    {blockedApps.length} Apps Filtered · DNS {firewallState.dnsFilterEnabled ? 'ON' : 'OFF'}
+                    {blockedApps.length} Apps Filtered · DNS: {firewallState.dnsFilterEnabled ? 'Auto (Game Direct)' : 'OFF'}
                   </div>
                 </div>
               </div>

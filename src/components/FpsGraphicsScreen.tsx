@@ -9,7 +9,10 @@ import {
   Sliders, 
   Layers, 
   Cpu, 
-  CheckCircle2 
+  CheckCircle2,
+  Mic,
+  Crosshair,
+  Gauge,
 } from 'lucide-react';
 import { useBooster } from '../context/BoosterContext.tsx';
 import { sound } from '../utils/audio.ts';
@@ -25,10 +28,12 @@ export const FpsGraphicsScreen: React.FC = () => {
     deviceCapabilities,
     applyOptimizationProfile,
     bottleneckReport,
-    gamesList,
-    updatePerGameProfile,
     isFpsTierUnlocked,
     setCurrentScreen,
+    updateSetting,
+    toggleVoiceChatClearMode,
+    displayInfo,
+    setSnackBarMessage,
   } = useBooster();
 
   const [selectedFps, setSelectedFps] = useState<FPSMode>(state.activeFps);
@@ -37,7 +42,6 @@ export const FpsGraphicsScreen: React.FC = () => {
   const [reduceLag, setReduceLag] = useState(state.reduceLag);
   const [improveRendering, setImproveRendering] = useState(state.improveRendering);
   const [antiAliasing, setAntiAliasing] = useState(state.antiAliasing);
-  const [targetGamePkg, setTargetGamePkg] = useState<string>(gamesList[0]?.packageName || 'com.tencent.ig');
   const [appliedToast, setAppliedToast] = useState(false);
 
   const handleSelectFps = (mode: FPSMode) => {
@@ -109,7 +113,7 @@ export const FpsGraphicsScreen: React.FC = () => {
       <div className="bg-[#071129]/90 border border-cyan-900/60 rounded-2xl p-3 space-y-2">
         <div className="flex items-center justify-between flex-wrap gap-1 text-[10px] font-mono">
           <span className="text-cyan-300 font-bold">
-            ENGINE: {deviceCapabilities.adpfSupported ? 'ADPF Hint Active' : 'Web Frame Pacing'}
+            ENGINE: {deviceCapabilities.adpfSupported ? 'ADPF Hint Active' : 'Adaptive Frame Pacing'}
           </span>
           <span className="text-emerald-300">
             GameMode: {deviceCapabilities.gameModeState} • Thermal: {deviceCapabilities.thermalStatus}
@@ -352,6 +356,108 @@ export const FpsGraphicsScreen: React.FC = () => {
             <div className={`w-4 h-4 rounded-full bg-white transition-transform ${improveRendering ? 'translate-x-5' : 'translate-x-0'}`} />
           </button>
         </div>
+
+        {/* #6 CPU Turbo */}
+        <div className="flex items-center justify-between">
+          <div className="flex items-center space-x-3">
+            <div className="w-8 h-8 rounded-lg bg-amber-950/70 border border-amber-700/50 flex items-center justify-center text-amber-400">
+              <Gauge className="w-4 h-4" />
+            </div>
+            <div>
+              <h4 className="text-xs font-bold text-slate-200">CPU Turbo (ADPF Hint)</h4>
+              <p className="text-[10px] text-slate-400">Boost foreground game thread clock priority</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !(state.cpuTurboMode !== false);
+              updateSetting('cpuTurboMode', next);
+              setSnackBarMessage(next ? 'CPU Turbo ON' : 'CPU Turbo OFF');
+            }}
+            className={`w-10 h-5 rounded-full transition-colors relative p-0.5 cursor-pointer ${
+              state.cpuTurboMode !== false ? 'bg-emerald-500 shadow-[0_0_8px_#10b981]' : 'bg-slate-700'
+            }`}
+          >
+            <div className={`w-4 h-4 rounded-full bg-white transition-transform ${state.cpuTurboMode !== false ? 'translate-x-5' : 'translate-x-0'}`} />
+          </button>
+        </div>
+
+        {/* #7 GPU Boost */}
+        <div className="flex items-center justify-between">
+          <div className="flex items-center space-x-3">
+            <div className="w-8 h-8 rounded-lg bg-cyan-950 border border-cyan-700/50 flex items-center justify-center text-cyan-400">
+              <Sparkles className="w-4 h-4" />
+            </div>
+            <div>
+              <h4 className="text-xs font-bold text-slate-200">GPU Boost (Vulkan / OpenGL)</h4>
+              <p className="text-[10px] text-slate-400">Low-latency shader cache &amp; frame pacing</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !(state.gpuBoostMode !== false);
+              updateSetting('gpuBoostMode', next);
+              setSnackBarMessage(next ? 'GPU Boost ON' : 'GPU Boost OFF');
+            }}
+            className={`w-10 h-5 rounded-full transition-colors relative p-0.5 cursor-pointer ${
+              state.gpuBoostMode !== false ? 'bg-emerald-500 shadow-[0_0_8px_#10b981]' : 'bg-slate-700'
+            }`}
+          >
+            <div className={`w-4 h-4 rounded-full bg-white transition-transform ${state.gpuBoostMode !== false ? 'translate-x-5' : 'translate-x-0'}`} />
+          </button>
+        </div>
+
+        {/* #12 Voice Chat Clear Mode */}
+        <div className="flex items-center justify-between">
+          <div className="flex items-center space-x-3">
+            <div className="w-8 h-8 rounded-lg bg-purple-950/70 border border-purple-700/50 flex items-center justify-center text-purple-300">
+              <Mic className="w-4 h-4" />
+            </div>
+            <div>
+              <h4 className="text-xs font-bold text-slate-200">Voice Chat Clear Mode</h4>
+              <p className="text-[10px] text-slate-400">Team mic noise cut &amp; echo cancellation</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => toggleVoiceChatClearMode()}
+            className={`w-10 h-5 rounded-full transition-colors relative p-0.5 cursor-pointer ${
+              state.voiceChatClearMode ? 'bg-emerald-500 shadow-[0_0_8px_#10b981]' : 'bg-slate-700'
+            }`}
+          >
+            <div className={`w-4 h-4 rounded-full bg-white transition-transform ${state.voiceChatClearMode ? 'translate-x-5' : 'translate-x-0'}`} />
+          </button>
+        </div>
+      </div>
+
+      {/* #13 Auto Sensitivity Suggester Shortcut Card */}
+      <div className="bg-gradient-to-r from-[#0c1133] to-[#071129] border border-purple-500/45 rounded-2xl p-3.5 flex items-center justify-between gap-2">
+        <div className="flex items-center space-x-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-purple-500/20 border border-purple-400/60 flex items-center justify-center text-purple-300 shrink-0">
+            <Crosshair className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <h4 className="font-orbitron font-bold text-xs text-white truncate">
+              Auto Sensitivity Suggester
+            </h4>
+            <p className="text-[10px] font-mono text-purple-200/80 truncate">
+              Tuned for {displayInfo.densityDpi || 420} DPI · {state.maxHardwareHz}Hz
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            haptics.selection();
+            sound.playClick();
+            setCurrentScreen('game_vault');
+          }}
+          className="px-3 py-2 rounded-xl bg-purple-500/25 border border-purple-400/70 text-purple-200 text-[10px] font-orbitron font-bold uppercase cursor-pointer shrink-0"
+        >
+          Open Vault
+        </button>
       </div>
 
       {/* Promo Red Banner: Play Smooth No Lag No Delay */}
@@ -365,36 +471,6 @@ export const FpsGraphicsScreen: React.FC = () => {
             No Lag • No Delay
           </span>
         </div>
-      </div>
-
-      {/* Per-Game Profile Save Box */}
-      <div className="bg-[#071129]/90 border border-cyan-900/50 rounded-2xl p-3.5 flex items-center justify-between gap-2 flex-wrap">
-        <select
-          value={targetGamePkg}
-          onChange={(e) => setTargetGamePkg(e.target.value)}
-          aria-label="Target Game for Profile"
-          className="bg-[#040c1f] border border-cyan-800/60 text-xs font-mono text-white rounded-xl px-2.5 py-2 focus:outline-none flex-1 min-w-[140px]"
-        >
-          {gamesList.map(g => (
-            <option key={g.id} value={g.packageName}>{g.name}</option>
-          ))}
-        </select>
-        <button
-          type="button"
-          onClick={() => {
-            haptics.impactMedium();
-            updatePerGameProfile(targetGamePkg, {
-              targetFps: selectedFps,
-              profileMode: state.activeProfile,
-              resolutionScale: state.resolutionScale,
-            });
-            setAppliedToast(true);
-            setTimeout(() => setAppliedToast(false), 2500);
-          }}
-          className="px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/70 text-emerald-300 text-xs font-orbitron font-bold cursor-pointer"
-        >
-          Save Per-Game Profile
-        </button>
       </div>
 
       {/* Button: Apply Settings */}
