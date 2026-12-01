@@ -37,7 +37,7 @@ export interface AppBlockItem {
   iconDataUrl?: string;
   isSystem?: boolean;
   isGame?: boolean;
-  source?: 'android_installed' | 'catalog';
+  source?: 'android_installed' | 'web_demo' | 'catalog';
 }
 
 export interface GameItem {
@@ -48,7 +48,7 @@ export interface GameItem {
   iconColor: string;
   category?: string;
   iconDataUrl?: string;
-  source?: 'android_installed' | 'catalog';
+  source?: 'android_installed' | 'web_demo' | 'catalog';
   isInstalled?: boolean;
   isFavorite?: boolean;
   lastPlayedAt?: number;

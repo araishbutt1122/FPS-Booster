@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, lazy, Suspense } from 'react';
 import {
   Trophy,
   Crown,
@@ -20,7 +20,10 @@ import { useBooster } from '../context/BoosterContext.tsx';
 import { computeLevelAndRank, PRESET_GAMER_AVATARS, RANK_THRESHOLDS } from '../utils/aiGameDetector.ts';
 import { sound } from '../utils/audio.ts';
 import { haptics } from '../utils/haptics.ts';
-import { CameraPhotoModal } from './CameraPhotoModal.tsx';
+
+const CameraPhotoModal = lazy(() =>
+  import('./CameraPhotoModal.tsx').then((m) => ({ default: m.CameraPhotoModal }))
+);
 
 function formatBoostDuration(totalSeconds: number): string {
   const s = Math.max(0, Math.floor(totalSeconds));
@@ -402,11 +405,15 @@ export const ProfileLeaderboardScreen: React.FC = () => {
         )}
       </section>
 
-      <CameraPhotoModal
-        isOpen={isCameraModalOpen}
-        onClose={() => setIsCameraModalOpen(false)}
-        onPhotoSelected={uploadUserAvatar}
-      />
+      {isCameraModalOpen && (
+        <Suspense fallback={null}>
+          <CameraPhotoModal
+            isOpen={isCameraModalOpen}
+            onClose={() => setIsCameraModalOpen(false)}
+            onPhotoSelected={uploadUserAvatar}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

@@ -768,20 +768,63 @@ interface CapacitorAdMobPlugin {
   showRewardVideoAd?: () => Promise<{ rewarded?: boolean }>;
 }
 
+let nativeRewardedAdReady = false;
+let rewardedAdPreloadPromise: Promise<boolean> | null = null;
+
+export function isNativeRewardedAdReady(): boolean {
+  return nativeRewardedAdReady;
+}
+
+export async function preloadNativeRewardedAd(): Promise<boolean> {
+  if (!isNativeAndroidRuntime()) return false;
+  if (nativeRewardedAdReady) return true;
+  if (rewardedAdPreloadPromise) return rewardedAdPreloadPromise;
+
+  rewardedAdPreloadPromise = (async () => {
+    try {
+      const capPlugins = (
+        window as unknown as { Capacitor?: { Plugins?: { AdMob?: CapacitorAdMobPlugin } } }
+      )?.Capacitor?.Plugins;
+      const admob = capPlugins?.AdMob;
+      if (admob?.prepareRewardVideoAd) {
+        await admob.prepareRewardVideoAd({ adId: ADMOB_CONFIG.REWARDED_ID });
+        nativeRewardedAdReady = true;
+        return true;
+      }
+    } catch {
+      nativeRewardedAdReady = false;
+    } finally {
+      rewardedAdPreloadPromise = null;
+    }
+    return false;
+  })();
+
+  return rewardedAdPreloadPromise;
+}
+
 export async function showNativeRewardedAd(): Promise<{ handledNatively: boolean; rewarded: boolean }> {
   if (!isNativeAndroidRuntime()) {
     return { handledNatively: false, rewarded: false };
   }
   try {
-    const capPlugins = (window as unknown as { Capacitor?: { Plugins?: { AdMob?: CapacitorAdMobPlugin } } })?.Capacitor?.Plugins;
+    const capPlugins = (
+      window as unknown as { Capacitor?: { Plugins?: { AdMob?: CapacitorAdMobPlugin } } }
+    )?.Capacitor?.Plugins;
     const admob = capPlugins?.AdMob;
-    if (admob?.prepareRewardVideoAd && admob?.showRewardVideoAd) {
-      await admob.prepareRewardVideoAd({ adId: ADMOB_CONFIG.REWARDED_ID });
+
+    // Strict zero-wait rule: if ad is ready -> show immediately; else -> continue without waiting
+    if (nativeRewardedAdReady && admob?.showRewardVideoAd) {
+      nativeRewardedAdReady = false;
       const res = await admob.showRewardVideoAd();
+      void preloadNativeRewardedAd();
       return { handledNatively: true, rewarded: res?.rewarded !== false };
     }
+
+    // Trigger silent background preload for subsequent attempts without blocking user
+    void preloadNativeRewardedAd();
   } catch {
-    // Fall back gracefully to verified countdown ad flow if AdMob plugin isn't linked
+    nativeRewardedAdReady = false;
+    void preloadNativeRewardedAd();
   }
   return { handledNatively: false, rewarded: false };
 }

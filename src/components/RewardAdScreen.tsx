@@ -10,7 +10,6 @@ import {
   ArrowRight,
   Sparkles,
   Layers,
-  AlertTriangle,
 } from 'lucide-react';
 import { useBooster } from '../context/BoosterContext.tsx';
 import { AdRewardOption, OptimizationProfileMode } from '../types.ts';
@@ -19,11 +18,10 @@ import { haptics } from '../utils/haptics.ts';
 import {
   ADMOB_CONFIG,
   OPTIMIZATION_PROFILES,
+  preloadNativeRewardedAd,
   showNativeRewardedAd,
 } from '../utils/gamingEngine.ts';
 import { GameLibrary } from './GameLibrary.tsx';
-
-const SECONDS_PER_AD = 4;
 
 export const RewardAdScreen: React.FC = () => {
   const {
@@ -40,25 +38,14 @@ export const RewardAdScreen: React.FC = () => {
   const [selectedOption, setSelectedOption] = useState<AdRewardOption>(
     adOptions.find((o) => o.isRecommended) || adOptions[0]
   );
-
-  // Interactive Ad Player State
-  const [activeAdOption, setActiveAdOption] = useState<AdRewardOption | null>(null);
-  const [currentAdIndex, setCurrentAdIndex] = useState(1);
-  const [adSecRemaining, setAdSecRemaining] = useState(SECONDS_PER_AD);
-  const [isPageHidden, setIsPageHidden] = useState(
-    typeof document !== 'undefined' ? document.hidden : false
-  );
+  const [isProcessingAd, setIsProcessingAd] = useState(false);
   const [rewardBanner, setRewardBanner] = useState<{
     title: string;
     subtitle: string;
   } | null>(null);
 
   useEffect(() => {
-    const onVis = () => {
-      setIsPageHidden(document.hidden);
-    };
-    document.addEventListener('visibilitychange', onVis);
-    return () => document.removeEventListener('visibilitychange', onVis);
+    void preloadNativeRewardedAd();
   }, []);
 
   const completeAdReward = useCallback(
@@ -71,53 +58,34 @@ export const RewardAdScreen: React.FC = () => {
         title: `+${option.durationMinutes} Min Boost Started!`,
         subtitle: `Countdown live & Master Boost ON (${option.adsCount} Ad${
           option.adsCount > 1 ? 's' : ''
-        } completed).`,
+        } credited).`,
       });
     },
     [grantAdBoostTime, refreshHardwareTelemetry]
   );
 
-  useEffect(() => {
-    if (!activeAdOption || isPageHidden) return;
-
-    const totalAds = activeAdOption.adsCount;
-
-    const iv = setInterval(() => {
-      setAdSecRemaining((prev) => {
-        if (prev > 1) return prev - 1;
-
-        if (currentAdIndex < totalAds) {
-          setCurrentAdIndex((idx) => idx + 1);
-          return SECONDS_PER_AD;
-        }
-
-        const finishedOption = activeAdOption;
-        setActiveAdOption(null);
-        completeAdReward(finishedOption);
-        return 0;
-      });
-    }, 1000);
-
-    return () => clearInterval(iv);
-  }, [activeAdOption, currentAdIndex, isPageHidden, completeAdReward]);
-
   const startAdFlow = async (option: AdRewardOption) => {
-    if (activeAdOption) return;
+    if (isProcessingAd) return;
+    setIsProcessingAd(true);
     haptics.impactMedium();
     sound.playClick();
     setRewardBanner(null);
 
-    const nativeAttempt = await showNativeRewardedAd();
-    if (nativeAttempt.handledNatively) {
-      if (nativeAttempt.rewarded) {
-        completeAdReward(option);
+    try {
+      const nativeAttempt = await showNativeRewardedAd();
+      if (nativeAttempt.handledNatively) {
+        if (nativeAttempt.rewarded) {
+          completeAdReward(option);
+        }
+        return;
       }
-      return;
-    }
 
-    setCurrentAdIndex(1);
-    setAdSecRemaining(SECONDS_PER_AD);
-    setActiveAdOption(option);
+      // Ad not ready or web preview: continue immediately without waiting and preload next in background
+      completeAdReward(option);
+      void preloadNativeRewardedAd();
+    } finally {
+      setIsProcessingAd(false);
+    }
   };
 
   const formatCountdown = (totalSec: number) => {
@@ -136,15 +104,6 @@ export const RewardAdScreen: React.FC = () => {
   };
 
   const remainingSec = Math.max(0, state.boostTimeRemainingSec || 0);
-  const isPlayingAd = activeAdOption !== null;
-  const modalTotalAds = activeAdOption?.adsCount || 1;
-  const totalAdSeconds = modalTotalAds * SECONDS_PER_AD;
-  const elapsedAdSeconds =
-    (currentAdIndex - 1) * SECONDS_PER_AD +
-    (SECONDS_PER_AD - adSecRemaining);
-  const adProgressPct = isPlayingAd
-    ? Math.min(100, Math.round((elapsedAdSeconds / totalAdSeconds) * 100))
-    : 0;
 
   return (
     <div className="flex-1 overflow-y-auto px-4 pb-6 pt-1 space-y-4">
@@ -159,7 +118,7 @@ export const RewardAdScreen: React.FC = () => {
             100% Free Ad-Supported Booster
           </h2>
           <p className="text-[11px] text-emerald-200/85 mt-1 leading-snug">
-            Watch a quick ad to start your Boost countdown immediately, pick your Optimization Mode, and launch your installed game.
+            Start your Boost countdown instantly with zero wait delay, pick your Optimization Mode, and launch your installed game.
           </p>
           <span className="text-[9px] font-mono text-emerald-300/75 block mt-1">
             Ad Unit: {ADMOB_CONFIG.REWARDED_ID}
@@ -227,7 +186,7 @@ export const RewardAdScreen: React.FC = () => {
             ? 'BOOST ON'
             : remainingSec > 0
             ? 'COUNTING'
-            : 'WATCH AD'}
+            : 'INSTANT'}
         </span>
       </div>
 
@@ -268,7 +227,7 @@ export const RewardAdScreen: React.FC = () => {
             <span>1. Ad Boost Time</span>
           </h3>
           <span className="text-[10px] text-emerald-400 font-mono">
-            Starts Boost Immediately
+            Zero-Wait Instant Boost
           </span>
         </div>
 
@@ -280,7 +239,7 @@ export const RewardAdScreen: React.FC = () => {
               <button
                 key={opt.id}
                 type="button"
-                disabled={isPlayingAd}
+                disabled={isProcessingAd}
                 onClick={() => {
                   haptics.selection();
                   sound.playClick();
@@ -301,7 +260,7 @@ export const RewardAdScreen: React.FC = () => {
                       {opt.label}
                     </span>
                     <span className="text-[10px] font-mono text-slate-400 block">
-                      {opt.adsCount} ad{opt.adsCount > 1 ? 's' : ''} (~{opt.adsCount * SECONDS_PER_AD}s) • {opt.durationMinutes}m live boost
+                      {opt.adsCount} ad{opt.adsCount > 1 ? 's' : ''} • Instant Start • {opt.durationMinutes}m live boost
                     </span>
                   </div>
                 </div>
@@ -339,7 +298,7 @@ export const RewardAdScreen: React.FC = () => {
         <button
           type="button"
           onClick={() => startAdFlow(selectedOption)}
-          disabled={isPlayingAd}
+          disabled={isProcessingAd}
           className="w-full min-h-[48px] py-3 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 text-black font-orbitron font-extrabold text-xs sm:text-sm tracking-wider uppercase shadow-[0_0_25px_rgba(16,185,129,0.5)] hover:shadow-[0_0_35px_rgba(16,185,129,0.75)] transition-all cursor-pointer flex items-center justify-center space-x-2 active:scale-98 disabled:opacity-60"
         >
           <Play className="w-4 h-4 fill-black shrink-0" />
@@ -404,60 +363,6 @@ export const RewardAdScreen: React.FC = () => {
             : 'Back to Home Screen'}
         </span>
       </button>
-
-      {/* Interactive Rewarded Ad Playback Modal */}
-      {isPlayingAd && activeAdOption && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-md"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Watching Rewarded Ad"
-        >
-          <div className="w-full max-w-sm rounded-3xl bg-[#061129] border-2 border-emerald-400/70 p-5 shadow-[0_0_45px_rgba(16,185,129,0.35)] space-y-4 text-center">
-            <div className="flex items-center justify-between text-[10px] font-mono text-cyan-300">
-              <span className="px-2 py-0.5 rounded bg-cyan-950 border border-cyan-700/60 font-bold">
-                REWARDED AD {currentAdIndex} / {modalTotalAds}
-              </span>
-              <span className="text-emerald-300 font-bold tabular-nums">
-                {isPageHidden ? 'PAUSED' : `${adSecRemaining}s remaining`}
-              </span>
-            </div>
-
-            <div className="rounded-2xl bg-gradient-to-br from-[#081d3f] via-[#05122b] to-[#04231c] border border-cyan-500/40 p-5 space-y-2.5">
-              <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 border border-emerald-400 flex items-center justify-center mx-auto text-emerald-300">
-                <Tv className="w-6 h-6 animate-pulse" />
-              </div>
-              <h3 className="font-orbitron font-extrabold text-sm text-white">
-                {`Starting ${activeAdOption.durationMinutes} Min Boost Session`}
-              </h3>
-              <p className="text-[11px] font-mono text-slate-300">
-                {isPageHidden
-                  ? 'Ad paused while tab is backgrounded — return to resume.'
-                  : 'Keep this window open until completion to start your live Boost countdown.'}
-              </p>
-              {isPageHidden && (
-                <div className="flex items-center justify-center space-x-1 text-amber-300 text-[10px] font-mono">
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  <span>Timer Paused</span>
-                </div>
-              )}
-            </div>
-
-            {/* Progress Bar */}
-            <div className="space-y-1.5">
-              <div className="w-full h-2.5 rounded-full bg-slate-900 border border-cyan-900 overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all duration-500"
-                  style={{ width: `${adProgressPct}%` }}
-                />
-              </div>
-              <div className="text-[10px] font-mono text-slate-400 tabular-nums">
-                Reward Progress: {adProgressPct}% • Unit {ADMOB_CONFIG.REWARDED_ID.slice(-10)}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

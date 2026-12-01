@@ -101,6 +101,46 @@ const MainAppContent: React.FC = () => {
   currentScreenRef.current = currentScreen;
 
   useEffect(() => {
+    const assetUrls = [
+      '/icon.png',
+      '/assets/anime_hero.png',
+      '/assets/character_home.png',
+      '/assets/shield_glow.png',
+    ];
+    assetUrls.forEach((src) => {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = src;
+    });
+
+    const prefetchScreens = () => {
+      void import('./components/GameVaultScreen.tsx');
+      void import('./components/BlockAppsScreen.tsx');
+      void import('./components/RewardAdScreen.tsx');
+      void import('./components/SettingsScreen.tsx');
+      void import('./components/GamingDashboard.tsx');
+      void import('./components/FpsGraphicsScreen.tsx');
+      void import('./components/ProfileLeaderboardScreen.tsx');
+      void import('./components/PrivacyPolicyScreen.tsx');
+    };
+
+    const win = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(prefetchScreens, { timeout: 1200 });
+      return () => {
+        if (typeof win.cancelIdleCallback === 'function') {
+          win.cancelIdleCallback(idleId);
+        }
+      };
+    }
+    const timer = window.setTimeout(prefetchScreens, 300);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
     const onWindowError = (event: ErrorEvent) => {
       if (!event?.message) return;
       logCrashDiagnostic(event.message, event.error?.stack, currentScreenRef.current);

@@ -87,6 +87,7 @@ import {
   categorizePackageName,
   resolveNumericFps,
   mapFpsForFirestore,
+  preloadNativeRewardedAd,
   NativeVpnStatusPayload,
 } from '../utils/gamingEngine.ts';
 import { APP_VERSION } from '../utils/storePlatform.ts';
@@ -398,8 +399,167 @@ interface BoosterContextType {
   updateScheduleBoost: (patch: Partial<ScheduleBoostConfig>) => void;
 }
 
-// Strictly installed apps/games via native PackageManager only — zero hardcoded catalog lists
+// Strictly installed apps/games via native PackageManager only in Android APK;
+// Web Preview uses smart inline-icon demo apps/games so controls stay testable without polluting APK builds.
 const INITIAL_DATA_HUNGRY_APPS: AppBlockItem[] = [];
+const WEB_DEMO_APPS_STORAGE_KEY = 'fps_booster_demo_apps_v1';
+const NATIVE_GAMES_CACHE_KEY = 'fps_booster_games_v1';
+
+function makeSvgAppIconDataUrl(bgTop: string, bgBottom: string, badge: string, accent: string = '#ffffff'): string {
+  const safeBadge = badge.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bgTop}"/><stop offset="100%" stop-color="${bgBottom}"/></linearGradient></defs><rect width="96" height="96" rx="22" fill="url(#g)"/><rect x="4" y="4" width="88" height="88" rx="19" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2"/><text x="48" y="57" text-anchor="middle" font-family="system-ui,Segoe UI,Arial,sans-serif" font-weight="900" font-size="28" fill="${accent}">${safeBadge}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+const DEMO_ACCENT_COLORS = ['#06b6d4', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#3b82f6', '#ef4444'];
+
+function buildWebPreviewDemoApps(prevBlockedMap?: Map<string, boolean>): Array<AppBlockItem & { genre?: string }> {
+  const specs: Array<{
+    name: string;
+    packageName: string;
+    category: string;
+    genre?: string;
+    isGame: boolean;
+    defaultBlocked: boolean;
+    blockedDataMb: number;
+    bgTop: string;
+    bgBottom: string;
+    badge: string;
+  }> = [
+    {
+      name: 'PUBG Mobile',
+      packageName: 'com.tencent.ig',
+      category: 'Games',
+      genre: 'Battle Royale',
+      isGame: true,
+      defaultBlocked: false,
+      blockedDataMb: 0,
+      bgTop: '#f59e0b',
+      bgBottom: '#78350f',
+      badge: 'PUBG',
+    },
+    {
+      name: 'Free Fire MAX',
+      packageName: 'com.dts.freefiremax',
+      category: 'Games',
+      genre: 'Battle Royale',
+      isGame: true,
+      defaultBlocked: false,
+      blockedDataMb: 0,
+      bgTop: '#ef4444',
+      bgBottom: '#7f1d1d',
+      badge: 'FF',
+    },
+    {
+      name: 'Call of Duty: Mobile',
+      packageName: 'com.activision.callofduty.shooter',
+      category: 'Games',
+      genre: 'FPS Shooter',
+      isGame: true,
+      defaultBlocked: false,
+      blockedDataMb: 0,
+      bgTop: '#0ea5e9',
+      bgBottom: '#0c4a6e',
+      badge: 'COD',
+    },
+    {
+      name: 'Mobile Legends',
+      packageName: 'com.mobile.legends',
+      category: 'Games',
+      genre: 'MOBA',
+      isGame: true,
+      defaultBlocked: false,
+      blockedDataMb: 0,
+      bgTop: '#8b5cf6',
+      bgBottom: '#3b0764',
+      badge: 'MLBB',
+    },
+    {
+      name: 'Brawl Stars',
+      packageName: 'com.supercell.brawlstars',
+      category: 'Games',
+      genre: 'Arena',
+      isGame: true,
+      defaultBlocked: false,
+      blockedDataMb: 0,
+      bgTop: '#eab308',
+      bgBottom: '#9a3412',
+      badge: 'BS',
+    },
+    {
+      name: 'WhatsApp',
+      packageName: 'com.whatsapp',
+      category: 'Social',
+      isGame: false,
+      defaultBlocked: false,
+      blockedDataMb: 18,
+      bgTop: '#22c55e',
+      bgBottom: '#14532d',
+      badge: 'WA',
+    },
+    {
+      name: 'YouTube',
+      packageName: 'com.google.android.youtube',
+      category: 'Entertainment',
+      isGame: false,
+      defaultBlocked: true,
+      blockedDataMb: 42,
+      bgTop: '#ef4444',
+      bgBottom: '#991b1b',
+      badge: 'YT',
+    },
+    {
+      name: 'Instagram',
+      packageName: 'com.instagram.android',
+      category: 'Social',
+      isGame: false,
+      defaultBlocked: true,
+      blockedDataMb: 29,
+      bgTop: '#ec4899',
+      bgBottom: '#7e22ce',
+      badge: 'IG',
+    },
+    {
+      name: 'TikTok',
+      packageName: 'com.zhiliaoapp.musically',
+      category: 'Entertainment',
+      isGame: false,
+      defaultBlocked: true,
+      blockedDataMb: 36,
+      bgTop: '#06b6d4',
+      bgBottom: '#111827',
+      badge: 'TT',
+    },
+    {
+      name: 'Google Chrome',
+      packageName: 'com.android.chrome',
+      category: 'Browsers',
+      isGame: false,
+      defaultBlocked: false,
+      blockedDataMb: 21,
+      bgTop: '#3b82f6',
+      bgBottom: '#1d4ed8',
+      badge: 'CH',
+    },
+  ];
+
+  return specs.map((item) => ({
+    id: `demo_${item.packageName}`,
+    name: item.name,
+    packageName: item.packageName,
+    category: item.category,
+    genre: item.genre,
+    isBlocked: prevBlockedMap?.has(item.packageName)
+      ? Boolean(prevBlockedMap.get(item.packageName))
+      : item.defaultBlocked,
+    blockedDataMb: item.blockedDataMb,
+    iconName: item.name,
+    iconDataUrl: makeSvgAppIconDataUrl(item.bgTop, item.bgBottom, item.badge),
+    isSystem: false,
+    isGame: item.isGame,
+    source: 'web_demo' as const,
+  }));
+}
 
 const deduplicateGames = (games: GameItem[]): GameItem[] => {
   const seen = new Set<string>();
@@ -409,6 +569,34 @@ const deduplicateGames = (games: GameItem[]): GameItem[] => {
     return true;
   });
 };
+
+function deriveGamesFromUnifiedApps(
+  apps: Array<AppBlockItem & { genre?: string }>,
+  sourceMode: 'android_installed' | 'web_demo'
+): GameItem[] {
+  const list: GameItem[] = apps
+    .filter(
+      (app) =>
+        app.source === sourceMode &&
+        Boolean(app.isGame || app.category === 'Games') &&
+        Boolean(app.iconDataUrl)
+    )
+    .map((app, idx) => {
+      const genre = app.genre || (app.category && app.category !== 'Games' ? app.category : 'Action Game');
+      return {
+        id: `${sourceMode === 'web_demo' ? 'demo_game_' : 'native_game_'}${app.packageName}`,
+        name: app.name,
+        packageName: app.packageName,
+        genre,
+        category: genre,
+        iconColor: DEMO_ACCENT_COLORS[idx % DEMO_ACCENT_COLORS.length],
+        iconDataUrl: app.iconDataUrl,
+        source: sourceMode,
+        isInstalled: true,
+      };
+    });
+  return deduplicateGames(list);
+}
 
 const HIGH_120_PACKAGES = new Set([
   'com.dts.freefireth',
@@ -516,22 +704,68 @@ const BoosterContext = createContext<BoosterContextType | undefined>(undefined);
 export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currentScreen, setCurrentScreen] = useState<ScreenType>('home');
   const [appsList, setAppsList] = useState<AppBlockItem[]>(() => {
+    const isNative = isNativeAndroidRuntime();
+    if (isNative) {
+      try {
+        localStorage.removeItem(WEB_DEMO_APPS_STORAGE_KEY);
+        const saved = localStorage.getItem('fps_booster_apps_v6');
+        if (saved) {
+          const parsed = JSON.parse(saved) as AppBlockItem[];
+          return parsed
+            .filter((a) => a.source === 'android_installed' && Boolean(a.iconDataUrl))
+            .map((a) => ({
+              ...a,
+              category: categorizePackageName(a.packageName, a.name, a.isSystem, a.isGame),
+              source: 'android_installed',
+            }));
+        }
+      } catch {}
+      return INITIAL_DATA_HUNGRY_APPS;
+    }
+
+    // Smart Demo Mode: Web Preview only
     try {
-      const saved = localStorage.getItem('fps_booster_apps_v6');
-      if (saved) {
-        const parsed = JSON.parse(saved) as AppBlockItem[];
-        return parsed
-          .filter((a) => a.source === 'android_installed' && Boolean(a.iconDataUrl))
-          .map((a) => ({
-            ...a,
-            category: categorizePackageName(a.packageName, a.name, a.isSystem, a.isGame),
-            source: 'android_installed',
-          }));
+      const savedDemo = localStorage.getItem(WEB_DEMO_APPS_STORAGE_KEY);
+      if (savedDemo) {
+        const parsed = JSON.parse(savedDemo) as AppBlockItem[];
+        const blockedMap = new Map(parsed.map((a) => [a.packageName, Boolean(a.isBlocked)]));
+        return buildWebPreviewDemoApps(blockedMap);
       }
     } catch {}
-    return INITIAL_DATA_HUNGRY_APPS;
+    return buildWebPreviewDemoApps();
   });
-  const [gamesList, setGamesList] = useState<GameItem[]>([]);
+  const [gamesList, setGamesList] = useState<GameItem[]>(() => {
+    const isNative = isNativeAndroidRuntime();
+    if (isNative) {
+      try {
+        const cachedGames = localStorage.getItem(NATIVE_GAMES_CACHE_KEY);
+        if (cachedGames) {
+          const parsed = JSON.parse(cachedGames) as GameItem[];
+          const valid = deduplicateGames(
+            parsed.filter((g) => g.source === 'android_installed' && Boolean(g.iconDataUrl))
+          );
+          if (valid.length > 0) return valid;
+        }
+        const savedApps = localStorage.getItem('fps_booster_apps_v6');
+        if (savedApps) {
+          const parsedApps = JSON.parse(savedApps) as AppBlockItem[];
+          return deriveGamesFromUnifiedApps(parsedApps, 'android_installed');
+        }
+      } catch {}
+      return [];
+    }
+
+    // Smart Demo Mode: Web Preview derives games from cached demo apps
+    try {
+      const savedDemo = localStorage.getItem(WEB_DEMO_APPS_STORAGE_KEY);
+      if (savedDemo) {
+        const parsedDemo = JSON.parse(savedDemo) as Array<AppBlockItem & { genre?: string }>;
+        const derived = deriveGamesFromUnifiedApps(parsedDemo, 'web_demo');
+        if (derived.length > 0) return derived;
+      }
+    } catch {}
+    return deriveGamesFromUnifiedApps(buildWebPreviewDemoApps(), 'web_demo');
+  });
   const [perGamePingMs, setPerGamePingMs] = useState<Record<string, number>>({});
   const [isRefreshingPackages, setIsRefreshingPackages] = useState<boolean>(false);
   const [catalogSource, setCatalogSource] = useState<'android_packagemanager' | 'device_scan'>(() =>
@@ -1606,8 +1840,28 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [perGameProfiles]);
 
   useEffect(() => {
-    localStorage.setItem('fps_booster_apps_v6', JSON.stringify(appsList));
+    try {
+      if (isNativeAndroidRuntime()) {
+        const nativeOnly = appsList.filter((a) => a.source === 'android_installed');
+        localStorage.setItem('fps_booster_apps_v6', JSON.stringify(nativeOnly));
+      } else {
+        const demoOnly = appsList.filter((a) => a.source === 'web_demo');
+        localStorage.setItem(WEB_DEMO_APPS_STORAGE_KEY, JSON.stringify(demoOnly));
+      }
+    } catch {}
   }, [appsList]);
+
+  useEffect(() => {
+    if (!isNativeAndroidRuntime()) return;
+    try {
+      const nativeGamesOnly = gamesList.filter((g) => g.source === 'android_installed' && Boolean(g.iconDataUrl));
+      localStorage.setItem(NATIVE_GAMES_CACHE_KEY, JSON.stringify(nativeGamesOnly));
+    } catch {}
+  }, [gamesList]);
+
+  useEffect(() => {
+    void preloadNativeRewardedAd();
+  }, []);
 
   useEffect(() => {
     localStorage.setItem('fps_booster_auto_approve', JSON.stringify(autoApproveEnabled));
@@ -2027,18 +2281,29 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }));
   }, []);
 
-  // Unified Native Android PackageManager Sync: ONE scan feeds BOTH Background Data Blocker and Games
+  // Unified Smart Sync:
+  // - Native Android APK: scans real PackageManager ONCE & strips any web_demo data
+  // - Web Preview: activates Smart Demo Mode with inline SVG icons so Blocker & Games UI work cleanly
   const refreshInstalledPackages = useCallback(async () => {
     setIsRefreshingPackages(true);
     try {
       if (isNativeAndroidRuntime()) {
+        try {
+          localStorage.removeItem(WEB_DEMO_APPS_STORAGE_KEY);
+        } catch {}
+
         const nativeApps = await fetchNativeInstalledApps();
-        const prevBlockedMap = new Map(appsListRef.current.map((a) => [a.packageName, a.isBlocked]));
+        const prevBlockedMap = new Map(
+          appsListRef.current
+            .filter((a) => a.source === 'android_installed')
+            .map((a) => [a.packageName, a.isBlocked])
+        );
 
         const mergedApps: AppBlockItem[] = nativeApps
           .filter((na) => Boolean(na.iconDataUrl))
           .map((na) => ({
             ...na,
+            source: 'android_installed',
             // Preserve prior block toggle; installed games ALWAYS start ALLOWED unless user explicitly blocks them
             isBlocked: prevBlockedMap.has(na.packageName)
               ? Boolean(prevBlockedMap.get(na.packageName))
@@ -2048,26 +2313,12 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setAppsList(mergedApps);
         setCatalogSource('android_packagemanager');
 
-        const accentColors = ['#06b6d4', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#3b82f6', '#ef4444'];
-        const installedList: GameItem[] = mergedApps
-          .filter((app) => Boolean(app.isGame || app.category === 'Games') && Boolean(app.iconDataUrl))
-          .map((app, idx) => {
-            const matchedNative = nativeApps.find((na) => na.packageName === app.packageName);
-            const genre = matchedNative?.genre || 'Installed Game';
-            return {
-              id: `native_game_${app.packageName}`,
-              name: app.name,
-              packageName: app.packageName,
-              genre,
-              category: genre,
-              iconColor: accentColors[idx % accentColors.length],
-              iconDataUrl: app.iconDataUrl,
-              source: 'android_installed',
-              isInstalled: true,
-            };
-          });
-
-        const dedupedGames = deduplicateGames(installedList);
+        const genreMap = new Map(nativeApps.map((na) => [na.packageName, na.genre]));
+        const enrichedApps = mergedApps.map((a) => ({
+          ...a,
+          genre: genreMap.get(a.packageName),
+        }));
+        const dedupedGames = deriveGamesFromUnifiedApps(enrichedApps, 'android_installed');
         const nativePkgMap = new Map(dedupedGames.map((g) => [g.packageName, g]));
         setGamesList(dedupedGames);
 
@@ -2112,10 +2363,49 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
         addLog(`Unified PackageManager scan: ${mergedApps.length} installed apps, ${dedupedGames.length} installed games`);
       } else {
+        // Smart Demo Mode for Web Browser Preview (zero effect on real Android APK)
+        const prevBlockedMap = new Map(
+          appsListRef.current.map((a) => [a.packageName, Boolean(a.isBlocked)])
+        );
+        const demoApps = buildWebPreviewDemoApps(prevBlockedMap);
+        const demoGames = deriveGamesFromUnifiedApps(demoApps, 'web_demo');
+        const demoPkgMap = new Map(demoGames.map((g) => [g.packageName, g]));
+
         setCatalogSource('device_scan');
-        setAppsList([]);
-        setGamesList([]);
-        setSelectedSuperBoostGamePkgState('');
+        setAppsList(demoApps);
+        setGamesList(demoGames);
+
+        if (demoGames.length > 0) {
+          setPerGameProfiles((prevProfs) => {
+            let changed = false;
+            const next = { ...prevProfs };
+            for (const g of demoGames) {
+              if (!next[g.packageName]) {
+                next[g.packageName] = getSmartDefaultGameProfile(g);
+                changed = true;
+              }
+            }
+            return changed ? next : prevProfs;
+          });
+
+          setSelectedSuperBoostGamePkgState((prev) =>
+            demoPkgMap.has(prev) ? prev : demoGames[0].packageName
+          );
+          setFirewallState((prev) => {
+            const targetPkg = demoPkgMap.has(prev.protectedGamePkg)
+              ? prev.protectedGamePkg
+              : demoGames[0].packageName;
+            const targetObj = demoPkgMap.get(targetPkg) || demoGames[0];
+            if (prev.protectedGamePkg === targetObj.packageName && prev.protectedGameName === targetObj.name) {
+              return prev;
+            }
+            return {
+              ...prev,
+              protectedGamePkg: targetObj.packageName,
+              protectedGameName: targetObj.name,
+            };
+          });
+        }
       }
     } finally {
       setIsRefreshingPackages(false);
@@ -3291,9 +3581,13 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
       protectedGamePkg: game.packageName,
       protectedGameName: game.name,
     }));
-    const blockedPkgs = filterSafeBlockedPackages(appsList, game.packageName);
+    const nextApps = appsList.map((app) =>
+      app.packageName === game.packageName && app.isBlocked ? { ...app, isBlocked: false } : app
+    );
+    setAppsList(nextApps);
+    const blockedPkgs = filterSafeBlockedPackages(nextApps, game.packageName);
     if (state.isBoosting && firewallState.enabled) {
-      await syncFirewallRulesToNative(true, blockedPkgs, game.packageName);
+      await syncFirewallRulesToNative(true, blockedPkgs, game.packageName, nextApps);
     }
     setSnackBarMessage(`Protected Game Internet: ${game.name}`);
   };
@@ -3308,10 +3602,16 @@ export const BoosterProvider: React.FC<{ children: React.ReactNode }> = ({ child
     } catch {}
     let nextApps = appsList;
     if (preset === 'esports_strict') {
-      nextApps = appsList.map(app => ({ ...app, isBlocked: true }));
+      nextApps = appsList.map(app => ({
+        ...app,
+        isBlocked: !app.isGame && app.category !== 'Games',
+      }));
     } else if (preset === 'social_keep') {
       const allowIds = new Set(['WhatsApp', 'Messenger', 'Telegram']);
-      nextApps = appsList.map(app => ({ ...app, isBlocked: !allowIds.has(app.name) }));
+      nextApps = appsList.map(app => ({
+        ...app,
+        isBlocked: !app.isGame && app.category !== 'Games' && !allowIds.has(app.name),
+      }));
     }
     setAppsList(nextApps);
     setFirewallState(prev => ({

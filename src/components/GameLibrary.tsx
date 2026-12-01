@@ -17,12 +17,14 @@ import { FPSMode, GameItem, OptimizationProfileMode } from '../types.ts';
 import { resolveNumericFps } from '../utils/gamingEngine.ts';
 import { RealAppIcon } from './AppIcons.tsx';
 
-type GameTab = 'all' | 'favorites' | 'recent';
+type GameTab = 'all' | 'blocked' | 'allowed' | 'favorites' | 'recent';
 
 export const GameLibrary: React.FC = () => {
   const {
     state,
+    appsList,
     gamesList,
+    firewallState,
     perGameProfiles,
     updatePerGameProfile,
     refreshInstalledPackages,
@@ -33,6 +35,9 @@ export const GameLibrary: React.FC = () => {
     launchSelectedGame,
     selectedSuperBoostGamePkg,
     setSelectedSuperBoostGamePkg,
+    toggleBlockByPackage,
+    toggleAllGamesBlock,
+    resetGameBlockRules,
     getGamePingMs,
     getGameProfile,
   } = useBooster();
@@ -47,6 +52,22 @@ export const GameLibrary: React.FC = () => {
     [gamesList]
   );
 
+  const blockedPkgSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const a of appsList) {
+      if (a.isBlocked && a.packageName !== firewallState.protectedGamePkg) {
+        s.add(a.packageName);
+      }
+    }
+    return s;
+  }, [appsList, firewallState.protectedGamePkg]);
+
+  const blockedGamesCount = useMemo(
+    () => visibleGamesPool.filter((g) => blockedPkgSet.has(g.packageName)).length,
+    [visibleGamesPool, blockedPkgSet]
+  );
+  const allowedGamesCount = visibleGamesPool.length - blockedGamesCount;
+
   const availableCategories = useMemo(() => {
     const cats = new Set<string>(['All']);
     for (const g of visibleGamesPool) {
@@ -60,6 +81,9 @@ export const GameLibrary: React.FC = () => {
   const filteredGames = useMemo(() => {
     const q = gameSearchQuery.trim().toLowerCase();
     const matches = visibleGamesPool.filter((g) => {
+      const isBlocked = blockedPkgSet.has(g.packageName);
+      if (gameFilterTab === 'blocked' && !isBlocked) return false;
+      if (gameFilterTab === 'allowed' && isBlocked) return false;
       if (gameFilterTab === 'favorites' && !favoriteGamePackages.includes(g.packageName)) return false;
       if (gameFilterTab === 'recent' && !recentGamePackages.includes(g.packageName)) return false;
       if (
@@ -92,6 +116,7 @@ export const GameLibrary: React.FC = () => {
     });
   }, [
     visibleGamesPool,
+    blockedPkgSet,
     gameSearchQuery,
     gameFilterTab,
     selectedCategory,
@@ -101,7 +126,10 @@ export const GameLibrary: React.FC = () => {
 
   const renderGameRow = (g: GameItem) => {
     const isFav = favoriteGamePackages.includes(g.packageName);
+    const isProtected = firewallState.protectedGamePkg === g.packageName;
     const isTargeted = selectedSuperBoostGamePkg === g.packageName;
+    const isBlocked = !isProtected && blockedPkgSet.has(g.packageName);
+    const isAllowed = !isBlocked;
     const isExpanded = expandedGamePkg === g.packageName;
     const gameProf = perGameProfiles[g.packageName] || getGameProfile(g);
     const rawTargetFps = resolveNumericFps(gameProf.targetFps, state.maxHardwareHz);
@@ -154,15 +182,23 @@ export const GameLibrary: React.FC = () => {
               isGame
             />
             <div className="min-w-0 flex-1">
-              <div className="flex items-center space-x-1.5 min-w-0">
+              <div className="flex items-center space-x-1.5 min-w-0 flex-wrap gap-y-0.5">
                 <span className="font-orbitron font-bold text-[11px] text-white truncate">
                   {g.name}
                 </span>
-                {isTargeted && (
-                  <ShieldCheck
-                    className="w-3 h-3 text-cyan-400 shrink-0"
-                    aria-label="Protected Game"
-                  />
+                {isProtected ? (
+                  <span className="text-[8px] bg-cyan-950/90 text-cyan-300 border border-cyan-400/60 px-1 py-0.2 rounded font-mono font-bold inline-flex items-center space-x-0.5 shrink-0">
+                    <ShieldCheck className="w-2.5 h-2.5" />
+                    <span>PROTECTED</span>
+                  </span>
+                ) : isAllowed ? (
+                  <span className="text-[8px] bg-emerald-950/90 text-emerald-400 border border-emerald-500/50 px-1 py-0.2 rounded font-mono font-bold shrink-0">
+                    ALLOWED
+                  </span>
+                ) : (
+                  <span className="text-[8px] bg-red-950/90 text-red-400 border border-red-500/60 px-1 py-0.2 rounded font-mono font-bold shrink-0">
+                    BLOCKED
+                  </span>
                 )}
               </div>
               <div className="flex items-center space-x-1.5 mt-0.5 text-[9px] font-mono">
@@ -184,6 +220,25 @@ export const GameLibrary: React.FC = () => {
           </div>
 
           <div className="flex items-center space-x-1 shrink-0">
+            {/* Unified ALLOW / BLOCK Toggle Switch matching BlockAppsScreen */}
+            <button
+              type="button"
+              onClick={() => toggleBlockByPackage(g.packageName)}
+              aria-label={`${g.name} ${isAllowed ? 'Allowed' : 'Blocked'}`}
+              title={isAllowed ? 'Tap to BLOCK background/data' : 'Tap to ALLOW & protect'}
+              className={`w-10 h-5 rounded-full transition-colors relative p-0.5 shrink-0 cursor-pointer ${
+                isAllowed
+                  ? 'bg-emerald-500 shadow-[0_0_8px_#10b981]'
+                  : 'bg-red-600/80 border border-red-400/50'
+              }`}
+            >
+              <div
+                className={`w-4 h-4 rounded-full bg-white transition-transform shadow-sm ${
+                  isAllowed ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -220,10 +275,10 @@ export const GameLibrary: React.FC = () => {
                 haptics.impactMedium();
                 launchSelectedGame(g);
               }}
-              className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/70 hover:bg-emerald-500/30 text-emerald-200 font-orbitron font-bold text-[9px] uppercase flex items-center space-x-1 cursor-pointer"
+              className="px-2 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/70 hover:bg-emerald-500/30 text-emerald-200 font-orbitron font-bold text-[9px] uppercase flex items-center space-x-1 cursor-pointer"
             >
               <Play className="w-2.5 h-2.5 fill-emerald-300 text-emerald-300" />
-              <span>Launch</span>
+              <span>Play</span>
             </button>
           </div>
         </div>
@@ -273,7 +328,7 @@ export const GameLibrary: React.FC = () => {
           </span>
         </div>
         <div className="flex items-center space-x-1.5 shrink-0">
-          <span className="text-[9px] font-mono text-cyan-300 bg-cyan-950/70 border border-cyan-800/60 px-1.5 py-0.5 rounded">
+          <span className="text-[9px] font-mono text-cyan-300 bg-cyan-950/70 border border-cyan-800/60 px-1.5 py-0.5 rounded tabular-nums">
             {visibleGamesPool.length} Installed
           </span>
           <button
@@ -315,13 +370,15 @@ export const GameLibrary: React.FC = () => {
         )}
       </div>
 
-      {/* Primary Filter Tabs */}
-      <div className="grid grid-cols-3 gap-1 bg-[#040c1f] p-1 rounded-xl border border-cyan-950 text-[9px] font-mono font-bold">
+      {/* Unified Filter Tabs: All / Blocked / Allowed / Favs / Recent */}
+      <div className="grid grid-cols-5 gap-1 bg-[#040c1f] p-1 rounded-xl border border-cyan-950 text-[9px] font-mono font-bold">
         {(
           [
-            { id: 'all', label: `Installed (${visibleGamesPool.length})` },
+            { id: 'all', label: `All (${visibleGamesPool.length})` },
+            { id: 'allowed', label: `Allow (${allowedGamesCount})` },
+            { id: 'blocked', label: `Block (${blockedGamesCount})` },
             { id: 'favorites', label: `Favs (${favoriteGamePackages.length})` },
-            { id: 'recent', label: `Recent (${recentGamePackages.length})` },
+            { id: 'recent', label: `Rec (${recentGamePackages.length})` },
           ] as const
         ).map((tab) => (
           <button
@@ -331,8 +388,14 @@ export const GameLibrary: React.FC = () => {
               haptics.selection();
               setGameFilterTab(tab.id);
             }}
-            className={`py-1 px-1 rounded-lg truncate cursor-pointer ${
-              gameFilterTab === tab.id ? 'bg-cyan-500 text-black' : 'text-slate-400 hover:text-white'
+            className={`py-1 px-0.5 rounded-lg truncate cursor-pointer tabular-nums ${
+              gameFilterTab === tab.id
+                ? tab.id === 'blocked'
+                  ? 'bg-red-500 text-white'
+                  : tab.id === 'allowed'
+                  ? 'bg-emerald-500 text-black'
+                  : 'bg-cyan-500 text-black'
+                : 'text-slate-400 hover:text-white'
             }`}
           >
             {tab.label}
@@ -363,6 +426,36 @@ export const GameLibrary: React.FC = () => {
         </div>
       )}
 
+      {/* Select All / Deselect All / Reset Game Firewall Controls */}
+      <div className="flex items-center justify-between gap-2 px-0.5 flex-wrap">
+        <span className="text-[10px] font-mono text-slate-300 tabular-nums">
+          Game Rules ({allowedGamesCount}/{visibleGamesPool.length} Allowed)
+        </span>
+        <div className="flex items-center space-x-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => toggleAllGamesBlock(true)}
+            className="px-2 py-0.5 rounded-lg bg-red-950/70 border border-red-500/50 text-red-300 hover:bg-red-900/80 font-mono text-[9px] font-bold cursor-pointer"
+          >
+            Select All
+          </button>
+          <button
+            type="button"
+            onClick={() => toggleAllGamesBlock(false)}
+            className="px-2 py-0.5 rounded-lg bg-emerald-950/70 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-900/80 font-mono text-[9px] font-bold cursor-pointer"
+          >
+            Deselect All
+          </button>
+          <button
+            type="button"
+            onClick={() => resetGameBlockRules()}
+            className="px-2 py-0.5 rounded-lg bg-slate-800 border border-slate-600 text-slate-200 hover:bg-slate-700 font-mono text-[9px] font-bold cursor-pointer"
+          >
+            Reset
+          </button>
+        </div>
+      </div>
+
       {/* Installed Games List Only (Zero non-installed catalog clutter) */}
       <div className="max-h-72 overflow-y-auto space-y-1.5 pr-0.5">
         {filteredGames.length === 0 ? (
@@ -371,7 +464,7 @@ export const GameLibrary: React.FC = () => {
               ? 'Tap the star icon on any installed game to pin it here.'
               : gameFilterTab === 'recent'
               ? 'Launch any installed game to track your Recent sessions.'
-              : 'No installed games found — tap Scan to refresh from PackageManager.'}
+              : 'No matching installed games found — tap Scan to refresh from PackageManager.'}
           </div>
         ) : (
           filteredGames.map(renderGameRow)

@@ -26,12 +26,25 @@ import {
   Check,
   Trophy,
   User,
+  Download,
+  Share2,
+  CreditCard,
 } from 'lucide-react';
 import { useBooster } from '../context/BoosterContext.tsx';
 import { sound } from '../utils/audio.ts';
 import { haptics } from '../utils/haptics.ts';
-import { CameraPhotoModal } from './CameraPhotoModal.tsx';
 import { computeLevelAndRank } from '../utils/aiGameDetector.ts';
+
+const CameraPhotoModal = lazy(() =>
+  import('./CameraPhotoModal.tsx').then((m) => ({ default: m.CameraPhotoModal }))
+);
+import {
+  APP_VERSION,
+  getActiveStoreConfig,
+  isNewerVersion,
+  openPlatformStoreUri,
+  shareStoreInviteLink,
+} from '../utils/storePlatform.ts';
 
 function formatBoostDuration(totalSeconds: number): string {
   const s = Math.max(0, Math.floor(totalSeconds));
@@ -141,6 +154,10 @@ export const SettingsScreen: React.FC = () => {
   };
 
   const isUr = state.language === 'ur';
+  const activeStore = getActiveStoreConfig();
+  const hasStoreUpdate =
+    Boolean(cloudBackend.remoteConfig.hasImportantUpdate) ||
+    isNewerVersion(cloudBackend.remoteConfig.configVersion, APP_VERSION);
 
   return (
     <div className="flex-1 overflow-y-auto px-4 pb-6 pt-1 space-y-4">
@@ -950,6 +967,83 @@ export const SettingsScreen: React.FC = () => {
         </div>
       </div>
 
+      {/* In-App App Store, Updates & Native Pro Billing (Auto-Detected Active OS Only — Zero Website Links) */}
+      <div className="bg-[#071129]/90 border border-cyan-900/50 rounded-2xl p-4 shadow-xl space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center space-x-2 min-w-0">
+            <Download className="w-4 h-4 text-cyan-400 shrink-0" />
+            <h3 className="font-orbitron font-bold text-xs text-cyan-300 uppercase tracking-wider truncate">
+              {activeStore.storeName} &amp; Updates
+            </h3>
+          </div>
+          <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-cyan-950 border border-cyan-700/60 text-cyan-300 shrink-0 tabular-nums">
+            {activeStore.platformLabel} · {APP_VERSION}
+          </span>
+        </div>
+
+        <div className="bg-[#050c1f] border border-cyan-950 rounded-xl p-2.5 text-[10px] font-mono space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-400">App Store ID:</span>
+            <span className="text-slate-200 font-bold truncate">{activeStore.packageId}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-400">Billing Method:</span>
+            <span className="text-emerald-300 font-bold">{activeStore.paymentMethod}</span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={async () => {
+              haptics.impactMedium();
+              sound.playClick();
+              await openPlatformStoreUri(activeStore.key);
+              showToast(`Opening ${activeStore.storeName}...`);
+            }}
+            className="min-h-[42px] py-2 px-2.5 rounded-xl bg-cyan-500/20 border border-cyan-400/60 hover:bg-cyan-500/30 text-cyan-200 text-[10px] font-orbitron font-bold flex items-center justify-center space-x-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{hasStoreUpdate ? 'Update Available' : 'Store Updates'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={async () => {
+              haptics.selection();
+              sound.playClick();
+              const res = await shareStoreInviteLink(activeStore.key);
+              showToast(
+                res.method === 'native_share'
+                  ? `Shared ${res.storeName} Link!`
+                  : `${res.storeName} Link Copied!`
+              );
+            }}
+            className="min-h-[42px] py-2 px-2.5 rounded-xl bg-emerald-500/20 border border-emerald-400/60 hover:bg-emerald-500/30 text-emerald-200 text-[10px] font-orbitron font-bold flex items-center justify-center space-x-1.5 cursor-pointer"
+          >
+            <Share2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Share / Invite</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={async () => {
+            haptics.impactMedium();
+            sound.playClick();
+            await openPlatformStoreUri(activeStore.key);
+            showToast(`Pro Billing via ${activeStore.paymentBadge}`);
+          }}
+          className="w-full min-h-[42px] py-2 px-3 rounded-xl bg-[#040c1f] border border-amber-500/50 hover:border-amber-400 text-amber-200 text-[11px] font-mono font-bold flex items-center justify-between cursor-pointer"
+        >
+          <span className="flex items-center space-x-1.5">
+            <CreditCard className="w-3.5 h-3.5 text-amber-400" />
+            <span>Booster Pro Upgrade ({activeStore.paymentMethod})</span>
+          </span>
+          <span className="text-[10px] text-amber-300">{activeStore.storeName} &gt;</span>
+        </button>
+      </div>
+
       {/* Privacy Policy Option (Task 2) */}
       <div 
         onClick={() => {
@@ -984,7 +1078,7 @@ export const SettingsScreen: React.FC = () => {
           One Booster. All Your Games. • 100% Free Ad-Supported
         </p>
         <span className="text-[9px] text-slate-500 font-mono block mt-0.5">
-          All-Games Pro Edition
+          {APP_VERSION} · {activeStore.storeName}
         </span>
       </div>
 
@@ -1063,15 +1157,19 @@ export const SettingsScreen: React.FC = () => {
         </div>
       )}
 
-      {/* Camera Profile Photo Modal */}
-      <CameraPhotoModal
-        isOpen={isCameraModalOpen}
-        onClose={() => setIsCameraModalOpen(false)}
-        onPhotoSelected={async (file) => {
-          await uploadUserAvatar(file);
-          showToast('Profile Photo Saved!');
-        }}
-      />
+      {/* Camera Profile Photo Modal (Lazy-Loaded on Demand) */}
+      {isCameraModalOpen && (
+        <Suspense fallback={null}>
+          <CameraPhotoModal
+            isOpen={isCameraModalOpen}
+            onClose={() => setIsCameraModalOpen(false)}
+            onPhotoSelected={async (file: File) => {
+              await uploadUserAvatar(file);
+              showToast('Profile Photo Saved!');
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Admin Panel */}
       {isAdminOpen && (

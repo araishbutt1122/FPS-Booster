@@ -475,7 +475,7 @@ export const BlockAppsScreen: React.FC = () => {
                       )}
                     </div>
                     <p className="text-[10px] text-cyan-300/80 font-mono mt-0.5 truncate">
-                      {app.category} · {app.source === 'android_installed' ? 'Installed' : 'App Rule'} ·{' '}
+                      {app.category} · {app.source === 'android_installed' ? 'Installed' : app.source === 'web_demo' ? 'Demo Preview' : 'App Rule'} ·{' '}
                       {isNonBlockable
                         ? 'Always Whitelisted'
                         : app.isBlocked

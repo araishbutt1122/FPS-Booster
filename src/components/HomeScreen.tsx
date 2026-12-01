@@ -15,6 +15,11 @@ import {
   Cpu,
   Trophy,
   Layers,
+  Share2,
+  Download,
+  Copy,
+  Check,
+  X,
 } from 'lucide-react';
 import { useBooster } from '../context/BoosterContext.tsx';
 import { sound } from '../utils/audio.ts';
@@ -22,6 +27,15 @@ import { haptics } from '../utils/haptics.ts';
 import { FPSMode } from '../types.ts';
 import { resolveNumericFps } from '../utils/gamingEngine.ts';
 import { OneTapBoostButton } from './OneTapBoostButton.tsx';
+import {
+  APP_VERSION,
+  STORE_PLATFORM_CONFIGS,
+  StorePlatformKey,
+  getActiveStoreConfig,
+  isNewerVersion,
+  openPlatformStoreUri,
+  shareStoreInviteLink,
+} from '../utils/storePlatform.ts';
 
 const AdminPanel = lazy(() =>
   import('./AdminPanel.tsx').then((m) => ({ default: m.AdminPanel }))
@@ -48,6 +62,13 @@ export const HomeScreen: React.FC = () => {
 
   const [ramNotification, setRamNotification] = useState<string | null>(null);
   const [showCacheConfirmModal, setShowCacheConfirmModal] = useState(false);
+  const activeStore = getActiveStoreConfig();
+  const hasStoreUpdate =
+    Boolean(cloudBackend.remoteConfig.hasImportantUpdate) ||
+    isNewerVersion(cloudBackend.remoteConfig.configVersion, APP_VERSION);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [shareTargetOs, setShareTargetOs] = useState<StorePlatformKey>(activeStore.key);
+  const [copiedShareLink, setCopiedShareLink] = useState(false);
 
   // Hidden 5-tap logo admin trigger
   const [showAdminPinModal, setShowAdminPinModal] = useState(false);
@@ -141,19 +162,32 @@ export const HomeScreen: React.FC = () => {
         </div>
       )}
 
-      {/* Remote Important Update Notice (if active in cloudConfig) */}
-      {cloudBackend.remoteConfig.hasImportantUpdate && (
+      {/* In-App Store Update Banner (Auto-Detected Active OS Store Only — Zero Website Links) */}
+      {hasStoreUpdate && (
         <div className="p-2.5 rounded-2xl bg-cyan-950/90 border border-cyan-400/70 text-cyan-200 text-xs flex items-center justify-between gap-2">
           <div className="flex items-center space-x-2 min-w-0">
-            <Sparkles className="w-4 h-4 text-cyan-400 shrink-0" />
+            <Download className="w-4 h-4 text-cyan-400 shrink-0" />
             <div className="min-w-0">
-              <strong className="block truncate">{cloudBackend.remoteConfig.updateTitle || 'Cloud Profile Update'}</strong>
-              <span className="text-[10px] text-cyan-300/80 block truncate">{cloudBackend.remoteConfig.updateMessage}</span>
+              <strong className="block truncate">
+                {cloudBackend.remoteConfig.updateTitle || `Update Available (${cloudBackend.remoteConfig.configVersion})`}
+              </strong>
+              <span className="text-[10px] text-cyan-300/85 block truncate">
+                {cloudBackend.remoteConfig.updateMessage || `Install latest ${activeStore.appName} via ${activeStore.storeName}`}
+              </span>
             </div>
           </div>
-          <span className="text-[9px] font-mono bg-cyan-400 text-black font-bold px-2 py-0.5 rounded shrink-0">
-            {cloudBackend.remoteConfig.configVersion}
-          </span>
+          <button
+            type="button"
+            onClick={async () => {
+              haptics.impactMedium();
+              sound.playClick();
+              await openPlatformStoreUri(activeStore.key);
+              setSnackBarMessage(`Opening ${activeStore.storeName}...`);
+            }}
+            className="text-[10px] font-orbitron bg-cyan-400 hover:bg-cyan-300 text-black font-bold px-2.5 py-1.5 rounded-xl shrink-0 cursor-pointer"
+          >
+            Update
+          </button>
         </div>
       )}
 
@@ -220,8 +254,8 @@ export const HomeScreen: React.FC = () => {
       {/* UNIFIED ONE-TAP SUPER BOOST MASTER CONTROL (Top: Boost Details, Middle: BOOST Button) */}
       <OneTapBoostButton />
 
-      {/* 4-Button Booster Pro Quick Actions: Game Vault, RAM Clean Pro, Profile & Rank, Floating HUD */}
-      <div className="grid grid-cols-4 gap-1.5">
+      {/* 5-Button Booster Pro Quick Actions: Game Vault, RAM Pro, Rank, Float HUD, Share/Invite */}
+      <div className="grid grid-cols-5 gap-1.5">
         <button
           type="button"
           onClick={() => {
@@ -229,11 +263,11 @@ export const HomeScreen: React.FC = () => {
             sound.playClick();
             setCurrentScreen('game_vault');
           }}
-          className="p-2 rounded-2xl bg-[#071129]/90 border border-cyan-800/60 hover:border-cyan-400 flex flex-col items-center justify-center text-center space-y-1 cursor-pointer"
+          className="min-h-[54px] p-1.5 rounded-2xl bg-[#071129]/90 border border-cyan-800/60 hover:border-cyan-400 flex flex-col items-center justify-center text-center space-y-1 cursor-pointer"
         >
           <Gamepad2 className="w-4 h-4 text-cyan-300" />
           <span className="text-[9px] font-orbitron font-bold text-slate-200 leading-tight">
-            Game Vault
+            Vault
           </span>
         </button>
 
@@ -248,7 +282,7 @@ export const HomeScreen: React.FC = () => {
             );
             setTimeout(() => setRamNotification(null), 3500);
           }}
-          className="p-2 rounded-2xl bg-[#071129]/90 border border-emerald-800/60 hover:border-emerald-400 flex flex-col items-center justify-center text-center space-y-1 cursor-pointer"
+          className="min-h-[54px] p-1.5 rounded-2xl bg-[#071129]/90 border border-emerald-800/60 hover:border-emerald-400 flex flex-col items-center justify-center text-center space-y-1 cursor-pointer"
         >
           <Cpu className="w-4 h-4 text-emerald-400" />
           <span className="text-[9px] font-orbitron font-bold text-slate-200 leading-tight">
@@ -263,10 +297,10 @@ export const HomeScreen: React.FC = () => {
             sound.playClick();
             setCurrentScreen('profile');
           }}
-          className="p-2 rounded-2xl bg-[#071129]/90 border border-amber-700/60 hover:border-amber-400 flex flex-col items-center justify-center text-center space-y-1 cursor-pointer"
+          className="min-h-[54px] p-1.5 rounded-2xl bg-[#071129]/90 border border-amber-700/60 hover:border-amber-400 flex flex-col items-center justify-center text-center space-y-1 cursor-pointer"
         >
           <Trophy className="w-4 h-4 text-amber-400" />
-          <span className="text-[9px] font-orbitron font-bold text-slate-200 leading-tight">
+          <span className="text-[9px] font-orbitron font-bold text-slate-200 leading-tight truncate max-w-full">
             {userProfile.rank}
           </span>
         </button>
@@ -278,7 +312,7 @@ export const HomeScreen: React.FC = () => {
             updateSetting('floatingWidgetEnabled', next);
             setSnackBarMessage(next ? 'Floating HUD Widget Active' : 'Floating HUD Widget Hidden');
           }}
-          className={`p-2 rounded-2xl border flex flex-col items-center justify-center text-center space-y-1 cursor-pointer ${
+          className={`min-h-[54px] p-1.5 rounded-2xl border flex flex-col items-center justify-center text-center space-y-1 cursor-pointer ${
             state.floatingWidgetEnabled
               ? 'bg-cyan-950/90 border-cyan-400 text-cyan-200'
               : 'bg-[#071129]/90 border-cyan-800/60 hover:border-cyan-400 text-slate-200'
@@ -286,7 +320,23 @@ export const HomeScreen: React.FC = () => {
         >
           <Layers className="w-4 h-4 text-cyan-300" />
           <span className="text-[9px] font-orbitron font-bold leading-tight">
-            {state.floatingWidgetEnabled ? 'HUD ON' : 'Float HUD'}
+            {state.floatingWidgetEnabled ? 'HUD ON' : 'HUD'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            haptics.selection();
+            sound.playClick();
+            setShareTargetOs(activeStore.key);
+            setShowShareModal(true);
+          }}
+          className="min-h-[54px] p-1.5 rounded-2xl bg-[#071129]/90 border border-cyan-800/60 hover:border-cyan-400 flex flex-col items-center justify-center text-center space-y-1 cursor-pointer"
+        >
+          <Share2 className="w-4 h-4 text-cyan-300" />
+          <span className="text-[9px] font-orbitron font-bold text-slate-200 leading-tight">
+            Invite
           </span>
         </button>
       </div>
@@ -606,6 +656,122 @@ export const HomeScreen: React.FC = () => {
                 className="py-2 rounded-xl bg-cyan-400 text-black text-xs font-bold font-orbitron shadow-md shadow-cyan-400/30 cursor-pointer"
               >
                 Confirm Clear
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* In-App Store Share / Invite Friends Modal (Store Links Only — Zero Website URLs) */}
+      {showShareModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div className="w-full max-w-sm bg-[#071333] border border-cyan-400/70 rounded-3xl p-4 shadow-2xl space-y-3">
+            <div className="flex items-start justify-between gap-2 pb-2 border-b border-cyan-950">
+              <div className="flex items-center space-x-2 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-cyan-500/20 border border-cyan-400/60 flex items-center justify-center text-cyan-300 shrink-0">
+                  <Share2 className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-orbitron font-bold text-xs text-white truncate">
+                    Share / Invite Friends
+                  </h3>
+                  <p className="text-[10px] font-mono text-cyan-300 truncate">
+                    Booster Pro · Official Store Invite Only
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowShareModal(false)}
+                aria-label="Close share modal"
+                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="text-[10px] font-mono text-slate-400 block">
+                Friend&apos;s Device Platform (Your OS: {activeStore.platformLabel}):
+              </span>
+              <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono font-bold">
+                {(['android', 'ios', 'windows'] as StorePlatformKey[]).map((key) => {
+                  const item = STORE_PLATFORM_CONFIGS[key];
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => {
+                        haptics.selection();
+                        setShareTargetOs(key);
+                        setCopiedShareLink(false);
+                      }}
+                      className={`py-2 px-1.5 rounded-xl border cursor-pointer truncate ${
+                        shareTargetOs === key
+                          ? 'bg-cyan-500 text-black border-cyan-300'
+                          : 'bg-[#040c1f] text-slate-300 border-slate-800 hover:border-cyan-700'
+                      }`}
+                    >
+                      {item.platformLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="bg-[#040c1f] border border-cyan-950 rounded-xl p-2.5 space-y-1 text-[10px] font-mono">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Store:</span>
+                <span className="text-emerald-300 font-bold">
+                  {STORE_PLATFORM_CONFIGS[shareTargetOs].storeName}
+                </span>
+              </div>
+              <div className="text-[9px] text-cyan-300 break-all select-all pt-0.5">
+                {STORE_PLATFORM_CONFIGS[shareTargetOs].shareStoreLink}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const cfg = STORE_PLATFORM_CONFIGS[shareTargetOs];
+                  try {
+                    if (navigator.clipboard?.writeText) {
+                      await navigator.clipboard.writeText(cfg.shareStoreLink);
+                    }
+                    haptics.success();
+                    sound.playSuccess();
+                    setCopiedShareLink(true);
+                    setSnackBarMessage(`Copied ${cfg.storeName} link`);
+                    setTimeout(() => setCopiedShareLink(false), 2000);
+                  } catch {
+                    setSnackBarMessage(cfg.storeName);
+                  }
+                }}
+                className="min-h-[42px] py-2 rounded-xl bg-cyan-950 border border-cyan-600/70 text-cyan-200 text-xs font-orbitron font-bold flex items-center justify-center space-x-1.5 cursor-pointer"
+              >
+                {copiedShareLink ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedShareLink ? 'Copied!' : 'Copy Link'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await shareStoreInviteLink(shareTargetOs);
+                  haptics.success();
+                  sound.playSuccess();
+                  setShowShareModal(false);
+                  setSnackBarMessage(
+                    res.method === 'native_share'
+                      ? `Shared ${res.storeName} Invite!`
+                      : `${res.storeName} Invite Copied!`
+                  );
+                }}
+                className="min-h-[42px] py-2 rounded-xl bg-emerald-400 text-black text-xs font-orbitron font-bold flex items-center justify-center space-x-1.5 cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Share Now</span>
               </button>
             </div>
           </div>
