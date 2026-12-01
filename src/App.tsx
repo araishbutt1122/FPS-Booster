@@ -1,29 +1,15 @@
-import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { BoosterProvider, useBooster } from './context/BoosterContext.tsx';
 import { TopAppBar, BottomNavBar } from './components/Navigation.tsx';
 import { HomeScreen } from './components/HomeScreen.tsx';
-
-const FpsGraphicsScreen = lazy(() =>
-  import('./components/FpsGraphicsScreen.tsx').then((m) => ({ default: m.FpsGraphicsScreen }))
-);
-const BlockAppsScreen = lazy(() =>
-  import('./components/BlockAppsScreen.tsx').then((m) => ({ default: m.BlockAppsScreen }))
-);
-const GamingDashboard = lazy(() =>
-  import('./components/GamingDashboard.tsx').then((m) => ({ default: m.GamingDashboard }))
-);
-const SettingsScreen = lazy(() =>
-  import('./components/SettingsScreen.tsx').then((m) => ({ default: m.SettingsScreen }))
-);
-const RewardAdScreen = lazy(() =>
-  import('./components/RewardAdScreen.tsx').then((m) => ({ default: m.RewardAdScreen }))
-);
-const GameVaultScreen = lazy(() =>
-  import('./components/GameVaultScreen.tsx').then((m) => ({ default: m.GameVaultScreen }))
-);
-const PrivacyPolicyScreen = lazy(() =>
-  import('./components/PrivacyPolicyScreen.tsx').then((m) => ({ default: m.PrivacyPolicyScreen }))
-);
+import { FpsGraphicsScreen } from './components/FpsGraphicsScreen.tsx';
+import { BlockAppsScreen } from './components/BlockAppsScreen.tsx';
+import { GamingDashboard } from './components/GamingDashboard.tsx';
+import { SettingsScreen } from './components/SettingsScreen.tsx';
+import { RewardAdScreen } from './components/RewardAdScreen.tsx';
+import { GameVaultScreen } from './components/GameVaultScreen.tsx';
+import { ProfileLeaderboardScreen } from './components/ProfileLeaderboardScreen.tsx';
+import { PrivacyPolicyScreen } from './components/PrivacyPolicyScreen.tsx';
 import { FloatingHudWidget } from './components/FloatingHudWidget.tsx';
 import {
   Smartphone, 
@@ -112,32 +98,6 @@ const MainAppContent: React.FC = () => {
       img.decoding = 'async';
       img.src = src;
     });
-
-    const prefetchScreens = () => {
-      void import('./components/GameVaultScreen.tsx');
-      void import('./components/BlockAppsScreen.tsx');
-      void import('./components/RewardAdScreen.tsx');
-      void import('./components/SettingsScreen.tsx');
-      void import('./components/GamingDashboard.tsx');
-      void import('./components/FpsGraphicsScreen.tsx');
-      void import('./components/ProfileLeaderboardScreen.tsx');
-      void import('./components/PrivacyPolicyScreen.tsx');
-    };
-
-    const win = window as unknown as {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (typeof win.requestIdleCallback === 'function') {
-      const idleId = win.requestIdleCallback(prefetchScreens, { timeout: 1200 });
-      return () => {
-        if (typeof win.cancelIdleCallback === 'function') {
-          win.cancelIdleCallback(idleId);
-        }
-      };
-    }
-    const timer = window.setTimeout(prefetchScreens, 300);
-    return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => {
@@ -301,9 +261,7 @@ const MainAppContent: React.FC = () => {
 
         {/* Dynamic Screen View */}
         <div className="flex-1 flex flex-col overflow-hidden relative">
-          <Suspense fallback={null}>
-            {renderActiveScreen()}
-          </Suspense>
+          {renderActiveScreen()}
         </div>
 
         {/* #16 Draggable Live Floating HUD Widget */}
